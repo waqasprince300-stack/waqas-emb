@@ -689,6 +689,7 @@ export default function GhausiaCollection() {
   const [showOwnerBillModal, setShowOwnerBillModal] = useState(false);
   const [showBillsHistoryModal, setShowBillsHistoryModal] = useState(false);
   const [selectedBillToView, setSelectedBillToView] = useState(null);
+  const [returnToBillsHistory, setReturnToBillsHistory] = useState(false);
 
   const activeBillOwnerId = useMemo(() => {
     if (!viewAllWorkspaces && activeBusinessOwnerId) {
@@ -985,6 +986,11 @@ export default function GhausiaCollection() {
       .reduce((s, p) => s + Number(p.amount || 0), 0);
   }, [effectivePayments, activeWorkspace, viewAllWorkspaces, businessOwners]);
 
+  const isPrimaryWorkspace = useMemo(() => {
+    const firstId = String(businessOwners?.[0]?.id || businessOwners?.[0]?._id || '').trim();
+    return !activeBillOwnerId || !firstId || String(activeBillOwnerId) === firstId;
+  }, [activeBillOwnerId, businessOwners]);
+
   const billableSettledTotal = useMemo(
     () =>
       effectiveCollectionLots
@@ -995,22 +1001,27 @@ export default function GhausiaCollection() {
             Boolean(l.billedInBillNo);
           if (!isBilled) return false;
           if (viewAllWorkspaces) return true;
-          const matchesBiz =
-            !activeBillOwnerId ||
-            !l.businessOwnerId ||
-            String(l.businessOwnerId) === String(activeBillOwnerId);
+          const matchesBiz = !activeBillOwnerId
+            ? true
+            : l.businessOwnerId
+              ? String(l.businessOwnerId) === String(activeBillOwnerId)
+              : isPrimaryWorkspace;
           return matchesBiz;
         })
         .reduce((s, l) => s + Number(getBusinessBillAmount(l) || 0), 0),
-    [effectiveCollectionLots, activeBillOwnerId, viewAllWorkspaces]
+    [effectiveCollectionLots, activeBillOwnerId, viewAllWorkspaces, isPrimaryWorkspace]
   );
   const ownerReceivedNet = ownerIn - ownerPaidToOwner - billableSettledTotal;
   const ownerReceivedIsPending = ownerReceivedNet < 0;
 
   const latestTallyBaqaya = useMemo(() => {
     const tallyPayments = (effectivePayments || []).filter((p) => {
-      const pBiz = String(p.businessOwnerId || p.ownerWorkspaceId || '');
-      const matchesBiz = !activeBillOwnerId || !pBiz || pBiz === String(activeBillOwnerId);
+      const pBiz = String(p.businessOwnerId || p.ownerWorkspaceId || '').trim();
+      const matchesBiz = !activeBillOwnerId
+        ? true
+        : pBiz
+          ? pBiz === String(activeBillOwnerId)
+          : isPrimaryWorkspace;
       return p.type === 'Tally' && matchesBiz;
     });
     if (tallyPayments.length === 0) return null;
@@ -1037,7 +1048,7 @@ export default function GhausiaCollection() {
       }
     }
     return null;
-  }, [effectivePayments, activeBillOwnerId]);
+  }, [effectivePayments, activeBillOwnerId, isPrimaryWorkspace]);
 
   const latestFinalizedBill = useMemo(() => {
     if (!ownerBills || ownerBills.length === 0) return null;
@@ -1076,8 +1087,9 @@ export default function GhausiaCollection() {
         if (l.ownerBillId || l.billedInBillNo) return false;
         if (
           activeBillOwnerId &&
-          l.businessOwnerId &&
-          String(l.businessOwnerId) !== String(activeBillOwnerId)
+          (l.businessOwnerId
+            ? String(l.businessOwnerId) !== String(activeBillOwnerId)
+            : !isPrimaryWorkspace)
         ) {
           return false;
         }
@@ -1105,6 +1117,10 @@ export default function GhausiaCollection() {
         if (settledPaymentIds.has(pid)) return false;
         if (p.billedInBillNo && p.billedInBillNo !== 'none') return false;
         if (p.isLegacySettled) return false;
+        if (latestBillAnchorMs) {
+          const payMs = new Date(p.createdAt || p.date || 0).getTime();
+          if (!Number.isFinite(payMs) || payMs <= latestBillAnchorMs) return false;
+        }
         return true;
       })
       .reduce((s, p) => s + Number(p.amount || 0), 0);
@@ -1123,16 +1139,18 @@ export default function GhausiaCollection() {
     ownerBills,
     ownerBillsDefaults,
     ownerPaymentsForBill,
+    isPrimaryWorkspace,
   ]);
 
-  // Unbilled received payments for this billing cycle
-  const unbilledOwnerReceived = useMemo(() => {
-    return ownerPaymentsForBill
-      .filter((p) => p.type === 'Received' && (!p.billedInBillNo || p.billedInBillNo === 'none') && !p.isLegacySettled)
-      .reduce((s, p) => s + Number(p.amount || 0), 0);
-  }, [ownerPaymentsForBill]);
+  const firstFinalizedBillAnchorMs = useMemo(() => {
+    const finalized = (ownerBills || []).filter((b) => b.status !== 'draft');
+    const times = finalized
+      .map((b) => new Date(b.createdAt || b.date || 0).getTime())
+      .filter((t) => Number.isFinite(t) && t > 0);
+    return times.length > 0 ? Math.min(...times) : null;
+  }, [ownerBills]);
 
-  // Previous Balance before unbilled received payments (true Sabqa Baqaya carried forward — allows negative advance)
+  // Previous Balance before unbilled received payments (0 on a workspace's first bill unless a Tally exists)
   const initialPreviousBalanceForBill = useMemo(() => {
     if (latestFinalizedBill && latestFinalizedBill.grandTotalBaqaya != null) {
       return Number(latestFinalizedBill.grandTotalBaqaya);
@@ -1140,10 +1158,8 @@ export default function GhausiaCollection() {
     if (latestTallyBaqaya != null) {
       return latestTallyBaqaya;
     }
-    const rawNet = -ownerReceivedNet;
-    const grossBal = rawNet + unbilledOwnerReceived;
-    return Math.round(grossBal);
-  }, [latestFinalizedBill, latestTallyBaqaya, ownerReceivedNet, unbilledOwnerReceived]);
+    return 0;
+  }, [latestFinalizedBill, latestTallyBaqaya]);
 
   const statsRefreshing = lotSaving || paymentSaving || deleteLoading || inlineSummaryBusy;
 
@@ -1840,6 +1856,7 @@ export default function GhausiaCollection() {
         latestFinalizedBill={latestFinalizedBill}
         statsRefreshing={statsRefreshing}
         onOpenBillModal={() => {
+          setReturnToBillsHistory(false);
           setSelectedBillToView(null);
           setShowOwnerBillModal(true);
         }}
@@ -1871,6 +1888,7 @@ export default function GhausiaCollection() {
         renderOwnerUnpaidBalance={renderOwnerUnpaidBalance}
         partyEdits={partyEdits}
         onOpenBillModal={() => {
+          setReturnToBillsHistory(false);
           setSelectedBillToView(null);
           setShowOwnerBillModal(true);
         }}
@@ -2278,9 +2296,15 @@ export default function GhausiaCollection() {
           candidatePayments={ownerPaymentsForBill}
           existingBill={selectedBillToView}
           initialPreviousBalance={initialPreviousBalanceForBill}
+          initialFirstBillAnchorMs={firstFinalizedBillAnchorMs}
+          onRefreshPayments={() => void refreshData()}
           onClose={() => {
             setShowOwnerBillModal(false);
             setSelectedBillToView(null);
+            if (returnToBillsHistory) {
+              setReturnToBillsHistory(false);
+              setShowBillsHistoryModal(true);
+            }
           }}
           onSaved={(savedBill) => {
             const billedLots = savedBill?.lots || [];
@@ -2331,11 +2355,13 @@ export default function GhausiaCollection() {
           ownerName={activeBillOwnerName}
           onClose={() => setShowBillsHistoryModal(false)}
           onSelectBill={(b) => {
+            setReturnToBillsHistory(true);
             setSelectedBillToView(b);
             setShowOwnerBillModal(true);
           }}
           onCreateNew={() => {
             setShowBillsHistoryModal(false);
+            setReturnToBillsHistory(true);
             setSelectedBillToView(null);
             setShowOwnerBillModal(true);
           }}

@@ -225,6 +225,13 @@ class ApiService {
     });
   }
 
+  async updateBillHeader(billHeader) {
+    return this.request('/bill-header', {
+      method: 'PATCH',
+      body: JSON.stringify(billHeader),
+    });
+  }
+
   /** Verify the new-device login code. Returns { token, user } on success. */
   async verifyLoginOtp(data) {
     return this.request('/login/verify-otp', {
@@ -801,6 +808,17 @@ class ApiService {
       `/ownerBills/${id}`,
       {
         method: 'DELETE',
+      },
+      { businessOwnerId }
+    );
+  }
+
+  async markLegacyOwnerPaymentsSettled(paymentIds, businessOwnerId) {
+    return this.request(
+      '/ownerBills/mark-legacy-settled',
+      {
+        method: 'POST',
+        body: JSON.stringify({ paymentIds }),
       },
       { businessOwnerId }
     );

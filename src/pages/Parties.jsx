@@ -497,6 +497,18 @@ export default function Parties() {
     [customStart, customEnd]
   );
   const [transactionParty, setTransactionParty] = useState(null);
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const ledgerListTopRef = useRef(null);
+  const debouncedLedgerSearch = useDebounce(ledgerSearch, 200);
+  const LEDGER_PAGE_SIZE = 15;
+  useEffect(() => {
+    setLedgerSearch('');
+    setLedgerPage(1);
+  }, [transactionParty?.id, transactionParty?._id]);
+  useEffect(() => {
+    setLedgerPage(1);
+  }, [debouncedLedgerSearch]);
   const [currentPage, setCurrentPage] = useState(1);
   const listTopRef = useRef(null);
   const [hideAmounts, setHideAmounts] = useState(false);
@@ -1375,6 +1387,40 @@ export default function Parties() {
                 );
               }
 
+              const ledgerQuery = String(debouncedLedgerSearch || '').trim().toLowerCase();
+              const filteredRows = ledgerQuery
+                ? displayRows.filter((t) => {
+                    const when =
+                      t.whenDate && !Number.isNaN(new Date(t.whenDate).getTime())
+                        ? new Date(t.whenDate)
+                        : null;
+                    const dateStr = when ? formatDisplayDate(when) : '';
+                    const haystack = [
+                      t.lotNo,
+                      t.designNo,
+                      t.linkedLot,
+                      t.note,
+                      t.paymentType,
+                      t.status,
+                      dateStr,
+                      t.diye ? String(t.diye) : '',
+                      t.liye ? String(t.liye) : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')
+                      .toLowerCase();
+                    return haystack.includes(ledgerQuery);
+                  })
+                : displayRows;
+
+              const ledgerTotalPages = Math.max(1, Math.ceil(filteredRows.length / LEDGER_PAGE_SIZE));
+              const safeLedgerPage = Math.min(ledgerPage, ledgerTotalPages);
+              const ledgerPageStart = (safeLedgerPage - 1) * LEDGER_PAGE_SIZE;
+              const pagedRows = filteredRows.slice(
+                ledgerPageStart,
+                ledgerPageStart + LEDGER_PAGE_SIZE
+              );
+
               return (
                 <div style={{ padding: '0 0 8px' }}>
                   <div
@@ -1441,6 +1487,95 @@ export default function Parties() {
                     </div>
                   </div>
 
+                  {/* Search, Entry Count & Top Prev/Next Controls (Desktop + Mobile responsive) */}
+                  <div
+                    ref={ledgerListTopRef}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                      marginBottom: 12,
+                    }}
+                  >
+                    <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+                      <SearchBar
+                        value={ledgerSearch}
+                        onChange={setLedgerSearch}
+                        placeholder="Search lot#, design#, note, amount, date..."
+                      />
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        marginLeft: 'auto',
+                      }}
+                    >
+                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                        {filteredRows.length} {filteredRows.length === 1 ? 'entry' : 'entries'}
+                      </span>
+                      {filteredRows.length > 0 && (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={safeLedgerPage <= 1}
+                            onClick={() => setLedgerPage(Math.max(1, safeLedgerPage - 1))}
+                            style={{
+                              background: 'var(--card-bg)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-primary)',
+                              padding: '5px 10px',
+                              minHeight: 32,
+                              fontSize: 12,
+                              fontWeight: 700,
+                              opacity: safeLedgerPage <= 1 ? 0.5 : 1,
+                              cursor: safeLedgerPage <= 1 ? 'not-allowed' : 'pointer',
+                            }}
+                          >
+                            Prev
+                          </button>
+                          <span
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 700,
+                              color: 'var(--text-secondary)',
+                              minWidth: 44,
+                              textAlign: 'center',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {safeLedgerPage} / {ledgerTotalPages}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={safeLedgerPage >= ledgerTotalPages}
+                            onClick={() => setLedgerPage(Math.min(ledgerTotalPages, safeLedgerPage + 1))}
+                            style={{
+                              background: 'var(--card-bg)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-primary)',
+                              padding: '5px 10px',
+                              minHeight: 32,
+                              fontSize: 12,
+                              fontWeight: 700,
+                              opacity: safeLedgerPage >= ledgerTotalPages ? 0.5 : 1,
+                              cursor: safeLedgerPage >= ledgerTotalPages ? 'not-allowed' : 'pointer',
+                            }}
+                          >
+                            Next
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Desktop Table Header */}
                   <div className="party-ledger-desktop-header">
                     <div>Date</div>
@@ -1456,7 +1591,12 @@ export default function Parties() {
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {displayRows.map((t) => {
+                    {pagedRows.length === 0 ? (
+                      <div style={{ textAlign: 'center', padding: '28px 16px', color: 'var(--text-muted)', fontSize: 13 }}>
+                        No matching ledger entries found.
+                      </div>
+                    ) : (
+                      pagedRows.map((t) => {
                       const when =
                         t.whenDate && !Number.isNaN(new Date(t.whenDate).getTime())
                           ? new Date(t.whenDate)
@@ -1586,8 +1726,20 @@ export default function Parties() {
                           </div>
                         </div>
                       );
-                    })}
+                    })
+                    )}
                   </div>
+
+                  <PaginationFooter
+                    currentPage={safeLedgerPage}
+                    totalPages={ledgerTotalPages}
+                    totalItems={filteredRows.length}
+                    pageStart={ledgerPageStart}
+                    pageSize={LEDGER_PAGE_SIZE}
+                    onPageChange={setLedgerPage}
+                    scrollTargetRef={ledgerListTopRef}
+                    compact
+                  />
 
                   <p
                     style={{

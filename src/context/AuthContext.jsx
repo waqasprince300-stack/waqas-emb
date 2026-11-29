@@ -219,6 +219,23 @@ export function AuthProvider({ children }) {
     return apiService.resetPassword(token, { password });
   }, []);
 
+  const updateBillHeader = useCallback(
+    async (billHeader) => {
+      const res = await apiService.updateBillHeader(billHeader);
+      const nextUser = res?.user;
+      if (nextUser) {
+        const normalized = normalizeAuthResponse({
+          token: session?.token || '',
+          user: nextUser,
+        });
+        saveSession(normalized);
+        return normalized.user;
+      }
+      return null;
+    },
+    [session?.token, saveSession]
+  );
+
   const logout = useCallback(() => {
     disconnectRealtime();
     localStorage.removeItem(SESSION_KEY);
@@ -252,6 +269,7 @@ export function AuthProvider({ children }) {
       upgradeAccount,
       forgotPassword,
       resetPassword,
+      updateBillHeader,
       logout,
       refreshSession: saveSession,
     }),
@@ -265,6 +283,7 @@ export function AuthProvider({ children }) {
       upgradeAccount,
       logout,
       resetPassword,
+      updateBillHeader,
       saveSession,
       signup,
       user,

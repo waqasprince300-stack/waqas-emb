@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Swal from 'sweetalert2';
 import apiService from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 import Loader from '../Loader';
 import { Modal } from '../UI';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { formatLakhCrore } from '../../utils/numberToWords';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
+import { downloadOwnerBillPdf } from '../../utils/ownerBillPdf';
 
 /**
  * OwnerBillModal (Sleek, High-Contrast & Professional Design)
@@ -29,6 +31,13 @@ const localTodayISO = () => {
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 };
+
+function isPreFirstBillHistoricalPayment(p, firstBillAnchorMs) {
+  if (!firstBillAnchorMs || !p) return false;
+  if (p.isBillManualCash || p.ownerBillId) return false;
+  const payMs = new Date(p.createdAt || p.date || 0).getTime();
+  return Number.isFinite(payMs) && payMs > 0 && payMs < firstBillAnchorMs;
+}
 
 const formatShortWasooliNote = (note) => {
   if (!note) return '';
@@ -144,12 +153,82 @@ export default function OwnerBillModal({
   candidatePayments = [],
   existingBill = null,
   initialPreviousBalance = 0,
+  initialFirstBillAnchorMs = null,
+  onRefreshPayments,
   onClose,
   onSaved,
 }) {
+  const { user, updateBillHeader } = useAuth();
   const isEditing = Boolean(existingBill);
+
+  const defaultBillHeader = useMemo(() => {
+    const saved = user?.billHeader || {};
+    const hasAnySaved = Boolean(
+      saved.ownerName || saved.mobile || saved.businessName || saved.address
+    );
+    const isLegacyWaqas =
+      /waqas/i.test(String(user?.name || '')) ||
+      String(user?.email || '').toLowerCase() === 'seamandgrace1@gmail.com';
+    if (hasAnySaved) {
+      return {
+        ownerName: saved.ownerName || '',
+        mobile: saved.mobile || '',
+        businessName: saved.businessName || '',
+        address: saved.address || '',
+      };
+    }
+    if (isLegacyWaqas) {
+      return {
+        ownerName: 'Mian Waqas',
+        mobile: '0300-0840719',
+        businessName: 'RS EMBROIDERY',
+        address: 'Kot Hanif Sheikhupura Road 4 Km Muridke',
+      };
+    }
+    return {
+      ownerName: user?.name || '',
+      mobile: user?.phone || '',
+      businessName: 'EMBROIDERY WORKS',
+      address: '',
+    };
+  }, [user?.billHeader, user?.name, user?.email, user?.phone]);
+
+  const [showHeaderEditor, setShowHeaderEditor] = useState(false);
+  const [headerDraft, setHeaderDraft] = useState(defaultBillHeader);
+  const [savingHeader, setSavingHeader] = useState(false);
+
+  useEffect(() => {
+    setHeaderDraft(defaultBillHeader);
+  }, [defaultBillHeader]);
+
+  const activeBillHeader = showHeaderEditor ? headerDraft : defaultBillHeader;
+
+  const handleSaveBillHeader = async () => {
+    setSavingHeader(true);
+    try {
+      await updateBillHeader(headerDraft);
+      setShowHeaderEditor(false);
+      Swal.fire({
+        toast: true,
+        position: 'top-end',
+        icon: 'success',
+        title: 'Bill header saved',
+        showConfirmButton: false,
+        timer: 1800,
+      });
+    } catch (err) {
+      Swal.fire({
+        icon: 'error',
+        title: 'Could not save bill header',
+        text: err?.message || 'Failed to save bill header',
+      });
+    } finally {
+      setSavingHeader(false);
+    }
+  };
   const [activeTab, setActiveTab] = useState(isEditing ? 'preview' : 'form'); // 'form' | 'preview'
-  const [printLayout, setPrintLayout] = useState('1-up-landscape'); // Default: '1-up-landscape' (Single Bill on A4 Half-Sheet) | '2-up' (Double Bill: 1 Original + 1 Factory Copy) | '1-up-portrait' (Pre-Cut Slip)
+  const [printLayout, setPrintLayout] = useState('1-up-landscape'); // Default: '1-up-landscape' (Single Bill on A4 Half-Sheet) | '2-up' (Double Bill: 1 Original + 1 Factory Copy) | '1-up-portrait' (Pre-Cut Slip) | 'pdf-a4' (Digital PDF)
+  const [pdfPageSize, setPdfPageSize] = useState('a4'); // 'a4' | 'a5'
   const [doubleBadgeType, setDoubleBadgeType] = useState('original-factory'); // 'original-factory' (1 Original + 1 Factory Copy) | 'both-original' (Dono Original)
   const [singleBadge, setSingleBadge] = useState('ORIGINAL'); // 'ORIGINAL' | 'FACTORY COPY'
   const [showCutLine, setShowCutLine] = useState(true); // Toggle center cutting dashed line
@@ -157,6 +236,15 @@ export default function OwnerBillModal({
   const [showLotPicker, setShowLotPicker] = useState(false);
   const [showPaymentPicker, setShowPaymentPicker] = useState(false);
   const [settledPaymentIds, setSettledPaymentIds] = useState(new Set());
+  const [firstBillAnchorMs, setFirstBillAnchorMs] = useState(initialFirstBillAnchorMs);
+
+  useEffect(() => {
+    if (initialFirstBillAnchorMs != null) {
+      setFirstBillAnchorMs((prev) =>
+        prev == null ? initialFirstBillAnchorMs : Math.min(prev, initialFirstBillAnchorMs)
+      );
+    }
+  }, [initialFirstBillAnchorMs]);
 
   // Bill Headers
   const [bookNo, setBookNo] = useState(existingBill?.bookNo || 1);
@@ -295,6 +383,17 @@ export default function OwnerBillModal({
         );
         setSettledPaymentIds(billedIds);
 
+        const finalizedForAnchor = (res?.bills || []).filter((b) => b.status !== 'draft');
+        const anchorTimes = finalizedForAnchor
+          .map((b) => new Date(b.createdAt || b.date || 0).getTime())
+          .filter((t) => Number.isFinite(t) && t > 0);
+        if (anchorTimes.length > 0) {
+          setFirstBillAnchorMs(Math.min(...anchorTimes));
+        } else if (next?.firstBillCreatedAt) {
+          const t = new Date(next.firstBillCreatedAt).getTime();
+          if (Number.isFinite(t) && t > 0) setFirstBillAnchorMs(t);
+        }
+
         if (isEditing) return;
 
         if (!userEditedBookOrBillRef.current) {
@@ -325,16 +424,17 @@ export default function OwnerBillModal({
     };
   }, [isEditing, existingBill, ownerId, initialPreviousBalance]);
 
-  // Unbilled payments available for this owner (Online & Cash)
+  // Unbilled payments available for this owner (Online & Cash; hides pre-Bill-#1 settled history)
   const unbilledAvailablePayments = useMemo(() => {
     return (candidatePayments || []).filter(
       (p) =>
         p.type === 'Received' &&
         (!settledPaymentIds || !settledPaymentIds.has(String(p.id || p._id))) &&
         !p.isLegacySettled &&
-        (!p.billedInBillNo || p.billedInBillNo === 'none')
+        (!p.billedInBillNo || p.billedInBillNo === 'none') &&
+        !isPreFirstBillHistoricalPayment(p, firstBillAnchorMs)
     );
-  }, [candidatePayments, settledPaymentIds]);
+  }, [candidatePayments, settledPaymentIds, firstBillAnchorMs]);
 
   const totalUnbilledAvailablePayments = useMemo(() => {
     return unbilledAvailablePayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
@@ -710,9 +810,13 @@ export default function OwnerBillModal({
 
   // WhatsApp Summary Generator (Clean, professional, multi-payment & dupatta suffix support)
   const generateWhatsAppText = () => {
-    let text = `*RS EMBROIDERY*\n`;
-    text += `*Mian Waqas:* 0300-0840719\n`;
-    text += `Address: Kot Hanif Sheikhupura Road 4 Km Muridke\n`;
+    let text = `*${activeBillHeader.businessName || 'EMBROIDERY WORKS'}*\n`;
+    if (activeBillHeader.ownerName || activeBillHeader.mobile) {
+      text += `*${activeBillHeader.ownerName || 'Admin'}:* ${activeBillHeader.mobile || ''}\n`;
+    }
+    if (activeBillHeader.address) {
+      text += `Address: ${activeBillHeader.address}\n`;
+    }
     text += `*Bill #${billNo} (Book ${bookNo})* | *Bill To:* ${ownerName || 'Ghausia Collection'}\n`;
     text += `*Date:* ${formatDisplayDate(billDate)}\n\n`;
 
@@ -836,6 +940,7 @@ export default function OwnerBillModal({
         document.body.appendChild(iframe);
 
         const isLandscape = printLayout === '1-up-landscape' || printLayout === '2-up';
+        const isDigitalPdf = printLayout === 'pdf-a4';
         const doc = iframe.contentWindow.document;
         doc.open();
         doc.write(`
@@ -843,11 +948,11 @@ export default function OwnerBillModal({
           <html>
             <head>
               <meta charset="utf-8" />
-              <title>Bill #${billNo} - Mian Waqas (RS EMBROIDERY)</title>
+              <title>Bill #${billNo} - ${activeBillHeader.ownerName || 'Admin'} (${activeBillHeader.businessName || 'Embroidery'})</title>
               <style>
                 @page {
-                  size: ${isLandscape ? 'A4 landscape' : '148mm 210mm portrait'};
-                  margin: ${isLandscape ? '4mm 5mm' : '4mm 4mm'};
+                  size: ${isLandscape ? 'A4 landscape' : isDigitalPdf ? (pdfPageSize === 'a5' ? 'A5 portrait' : 'A4 portrait') : '148mm 210mm portrait'};
+                  margin: ${isLandscape ? '4mm 5mm' : isDigitalPdf ? (pdfPageSize === 'a5' ? '8mm 8mm' : '10mm 12mm') : '4mm 4mm'};
                 }
                 * {
                   box-sizing: border-box !important;
@@ -867,18 +972,18 @@ export default function OwnerBillModal({
                 .official-bill-landscape-sheet {
                   display: flex !important;
                   flex-direction: row !important;
-                  justify-content: ${printLayout === '1-up-portrait' ? 'center' : 'space-between'} !important;
-                  align-items: stretch !important;
+                  justify-content: ${printLayout === '1-up-portrait' || isDigitalPdf ? 'center' : 'space-between'} !important;
+                  align-items: ${isDigitalPdf ? 'flex-start' : 'stretch'} !important;
                   width: 100% !important;
                   max-width: 100% !important;
-                  height: ${isLandscape ? '194mm' : '100%'} !important;
+                  height: ${isLandscape ? '194mm' : isDigitalPdf ? 'auto' : '100%'} !important;
                   max-height: ${isLandscape ? '196mm' : 'none'} !important;
                   overflow: ${isLandscape ? 'hidden' : 'visible'} !important;
                   margin: 0 !important;
                   padding: 0 !important;
                   box-sizing: border-box !important;
-                  page-break-inside: avoid !important;
-                  break-inside: avoid !important;
+                  page-break-inside: ${isDigitalPdf ? 'auto' : 'avoid'} !important;
+                  break-inside: ${isDigitalPdf ? 'auto' : 'avoid'} !important;
                   position: relative !important;
                 }
                 .official-bill-half-pane {
@@ -923,10 +1028,29 @@ export default function OwnerBillModal({
                 .official-bill-table tbody {
                   height: 100% !important;
                 }
+                .official-bill-table tbody tr {
+                  height: auto !important;
+                  min-height: 0 !important;
+                }
                 .official-bill-table tbody tr,
                 .official-bill-table tbody tr td {
                   padding: 2px 5px !important;
                   line-height: 1.15 !important;
+                  vertical-align: middle !important;
+                }
+                .digital-pdf-invoice {
+                  width: 100% !important;
+                  background: #ffffff !important;
+                  color: #0f172a !important;
+                  padding: 0 !important;
+                }
+                .digital-pdf-table {
+                  width: 100% !important;
+                  border-collapse: collapse !important;
+                }
+                .digital-pdf-table th,
+                .digital-pdf-table td {
+                  padding: 8px 10px !important;
                   vertical-align: middle !important;
                 }
                 .official-bill-bottom-section {
@@ -942,7 +1066,7 @@ export default function OwnerBillModal({
                   display: none !important;
                 }
                 .cut-divider {
-                  display: ${printLayout === '1-up-portrait' || !showCutLine ? 'none' : 'block'} !important;
+                  display: ${printLayout === '1-up-portrait' || isDigitalPdf || !showCutLine ? 'none' : 'block'} !important;
                   position: absolute !important;
                   top: 0 !important;
                   bottom: 0 !important;
@@ -1025,6 +1149,61 @@ export default function OwnerBillModal({
     }
   };
 
+  const handleDownloadPdf = (overrideSize) => {
+    const sizeToUse = overrideSize === 'a5' || overrideSize === 'a4' ? overrideSize : pdfPageSize;
+    try {
+      const filename = downloadOwnerBillPdf(
+        {
+          header: activeBillHeader,
+          ownerName: ownerName || 'Party',
+          bookNo,
+          billNo,
+          billDateFormatted: formatDisplayDate(billDate),
+          copyBadge: printLayout === '2-up' ? 'ORIGINAL' : singleBadge,
+          lots: validSlipLots.map((l) => ({
+            lotNoDisplay: formatBillLotNo(l),
+            note: l.note || '',
+            designNo: l.designNo || '',
+            quantity: Number(l.quantity || 0),
+            rate: Number(l.rate || 0),
+            amount: Number(l.amount || 0),
+          })),
+          currentBillTotal,
+          prevBillNo,
+          prevBillTotal,
+          kulKaamTotal,
+          sabqaBaqaya,
+          grossTotal,
+          groupedPayments: groupedPaymentsByDate.map(([dateKey, items]) => [
+            dateKey,
+            items.reduce((s, x) => s + Number(x.amount || 0), 0),
+          ]),
+          totalWasooli,
+          katotiTitle,
+          totalKatoti,
+          grandTotalBaqaya,
+          lakhCroreText: formatLakhCrore(Math.abs(grandTotalBaqaya)) || '',
+          notes,
+        },
+        { pageSize: sizeToUse }
+      );
+      Swal.fire({
+        toast: true,
+        position: 'top-end',
+        icon: 'success',
+        title: `PDF saved: ${filename}`,
+        showConfirmButton: false,
+        timer: 2400,
+      });
+    } catch (err) {
+      Swal.fire({
+        icon: 'error',
+        title: 'PDF export failed',
+        text: err?.message || 'Could not generate PDF file',
+      });
+    }
+  };
+
   const validSlipLots = useMemo(
     () =>
       lots.filter(
@@ -1047,7 +1226,7 @@ export default function OwnerBillModal({
         borderRadius: 2,
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
         width: '100%',
-        height: '100%',
+        flex: '1 1 auto',
         minHeight: printLayout === '1-up-portrait' ? '660px' : '100%',
         display: 'flex',
         flexDirection: 'column',
@@ -1062,14 +1241,15 @@ export default function OwnerBillModal({
           display: 'flex',
           flexDirection: 'column',
           flex: '1 1 auto',
-          minHeight: 0,
         }}
       >
         {/* Header */}
         <div style={{ borderBottom: '2px solid #000000', paddingBottom: 5, marginBottom: 4, flexShrink: 0 }}>
           {/* Top Row: Owner Name, Copy Badge, Phone */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, fontWeight: 800, color: '#000000', marginBottom: 2 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 900, letterSpacing: '0.02em', textTransform: 'uppercase' }}>Mian Waqas</span>
+            <span style={{ fontSize: 12.5, fontWeight: 900, letterSpacing: '0.02em', textTransform: 'uppercase' }}>
+              {activeBillHeader.ownerName || '—'}
+            </span>
             <span
               className={`bill-badge-premium ${copyBadge === 'ORIGINAL' ? 'bill-badge-premium--original' : 'bill-badge-premium--factory'}`}
               style={{
@@ -1108,14 +1288,18 @@ export default function OwnerBillModal({
                 <span>{copyBadge}</span>
               )}
             </span>
-            <span style={{ fontSize: 11.5, fontWeight: 800 }}>Mob: 0300-0840719</span>
+            <span style={{ fontSize: 11.5, fontWeight: 800 }}>
+              {activeBillHeader.mobile ? `Mob: ${activeBillHeader.mobile}` : ''}
+            </span>
           </div>
           <div style={{ textAlign: 'center', fontSize: 18.5, fontWeight: 900, letterSpacing: '0.05em', color: '#000000', textTransform: 'uppercase', lineHeight: 1.15, marginTop: 1 }}>
-            RS EMBROIDERY
+            {activeBillHeader.businessName || 'EMBROIDERY WORKS'}
           </div>
-          <div style={{ textAlign: 'center', fontSize: 9.5, color: '#334155', fontWeight: 700, letterSpacing: '0.01em', marginTop: 1 }}>
-            Address: Kot Hanif Sheikhupura Road 4 Km Muridke
-          </div>
+          {activeBillHeader.address ? (
+            <div style={{ textAlign: 'center', fontSize: 9.5, color: '#334155', fontWeight: 700, letterSpacing: '0.01em', marginTop: 1 }}>
+              Address: {activeBillHeader.address}
+            </div>
+          ) : null}
           {/* Bill Meta Row: Bill To on the left, Date & Book#/Bill# on the right — Perfectly Balanced & Opposed */}
           <div
             style={{
@@ -1170,9 +1354,9 @@ export default function OwnerBillModal({
               <th style={{ padding: '3px 2px', width: 26, textAlign: 'center', border: '1px solid #000000', color: '#ffffff', fontWeight: 800 }}>SR#</th>
               <th style={{ padding: '3px 4px', border: '1px solid #000000', color: '#ffffff', fontWeight: 800 }}>LOT#</th>
               <th style={{ padding: '3px 4px', border: '1px solid #000000', color: '#ffffff', fontWeight: 800 }}>DESIGN#</th>
-              <th style={{ padding: '3px 2px', width: 38, textAlign: 'right', border: '1px solid #000000', color: '#ffffff', fontWeight: 800 }}>QTY</th>
-              <th style={{ padding: '3px 2px', width: 44, textAlign: 'right', border: '1px solid #000000', color: '#ffffff', fontWeight: 800 }}>RATE</th>
-              <th style={{ padding: '3px 8px 3px 4px', width: 104, textAlign: 'right', border: '1px solid #000000', color: '#ffffff', fontWeight: 800, whiteSpace: 'nowrap' }}>AMOUNT (RS)</th>
+              <th style={{ padding: '3px 2px', width: 44, textAlign: 'right', border: '1px solid #000000', color: '#ffffff', fontWeight: 800 }}>QTY</th>
+              <th style={{ padding: '3px 2px', width: 50, textAlign: 'right', border: '1px solid #000000', color: '#ffffff', fontWeight: 800 }}>RATE</th>
+              <th style={{ padding: '3px 8px 3px 4px', width: 108, textAlign: 'right', border: '1px solid #000000', color: '#ffffff', fontWeight: 800, whiteSpace: 'nowrap' }}>AMOUNT (RS)</th>
             </tr>
           </thead>
           <tbody style={{ height: '100%' }}>
@@ -1202,20 +1386,24 @@ export default function OwnerBillModal({
                     <td style={{ padding: '3px 2px', textAlign: 'center', border: '1px solid #cbd5e1', color: '#000000', fontWeight: 700, fontSize: 10, verticalAlign: 'middle' }}>
                       {idx + 1}
                     </td>
-                    <td style={{ padding: '3px 4px', fontWeight: 800, border: '1px solid #cbd5e1', color: '#000000', fontSize: 10, verticalAlign: 'middle' }}>
-                      {formatBillLotNo(l)}
-                      {l.note ? <span style={{ fontSize: 8, color: '#334155', display: 'block', fontWeight: 600, lineHeight: 1.1 }}>{l.note}</span> : null}
+                    <td style={{ padding: '3px 5px', fontWeight: 900, border: '1px solid #cbd5e1', color: '#000000', fontSize: 11.5, verticalAlign: 'middle', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <span>{formatBillLotNo(l)}</span>
+                      {l.note ? (
+                        <span style={{ fontSize: 9.5, color: '#334155', fontWeight: 700, marginLeft: 5 }}>
+                          ({l.note})
+                        </span>
+                      ) : null}
                     </td>
-                    <td style={{ padding: '3px 4px', border: '1px solid #cbd5e1', color: '#000000', fontWeight: 700, fontSize: 10, verticalAlign: 'middle' }}>
+                    <td style={{ padding: '3px 4px', border: '1px solid #cbd5e1', color: '#000000', fontWeight: 900, fontSize: 11.5, verticalAlign: 'middle' }}>
                       {l.designNo}
                     </td>
-                    <td style={{ padding: '3px 4px', textAlign: 'right', border: '1px solid #cbd5e1', color: '#000000', fontWeight: 700, fontSize: 10, verticalAlign: 'middle' }}>
+                    <td style={{ padding: '3px 4px', textAlign: 'right', border: '1px solid #cbd5e1', color: '#000000', fontWeight: 900, fontSize: 11.5, verticalAlign: 'middle' }}>
                       {l.quantity}
                     </td>
-                    <td style={{ padding: '3px 4px', textAlign: 'right', border: '1px solid #cbd5e1', color: '#000000', fontWeight: 700, fontSize: 10, verticalAlign: 'middle' }}>
+                    <td style={{ padding: '3px 4px', textAlign: 'right', border: '1px solid #cbd5e1', color: '#000000', fontWeight: 900, fontSize: 11.5, verticalAlign: 'middle' }}>
                       {l.rate}
                     </td>
-                    <td style={{ padding: '3px 8px 3px 4px', textAlign: 'right', fontWeight: 800, border: '1px solid #cbd5e1', color: '#000000', fontSize: 10, verticalAlign: 'middle' }}>
+                    <td style={{ padding: '3px 8px 3px 4px', textAlign: 'right', fontWeight: 900, border: '1px solid #cbd5e1', color: '#000000', fontSize: 11.5, verticalAlign: 'middle' }}>
                       Rs {Number(l.amount).toLocaleString()}
                     </td>
                   </tr>
@@ -1243,7 +1431,17 @@ export default function OwnerBillModal({
       </div>
 
       {/* Bottom Section: Calculations Breakdown + Signature */}
-      <div className="official-bill-bottom-section" style={{ marginTop: 'auto', paddingTop: 4, flexShrink: 0 }}>
+      <div
+        className="official-bill-bottom-section"
+        style={{
+          marginTop: 6,
+          paddingTop: 4,
+          flexShrink: 0,
+          background: '#FFFFFF',
+          position: 'relative',
+          zIndex: 2,
+        }}
+      >
         {/* Calculations Breakdown */}
         <div style={{ borderTop: '2px solid #000000', paddingTop: 4, fontSize: 11.5, color: '#000000' }}>
           {/* Row 1: Current Work */}
@@ -1418,52 +1616,408 @@ export default function OwnerBillModal({
     </div>
   );
 
+  // Full-width A4 Digital PDF Invoice Layout (Clean, no stretched blank rows — ideal for sending PDF to party)
+  const totalQty = validSlipLots.reduce((sum, l) => sum + Number(l.quantity || 0), 0);
+  const renderDigitalPdfInvoice = (copyBadge = 'ORIGINAL') => (
+    <div
+      className="digital-pdf-invoice"
+      style={{
+        width: '100%',
+        background: '#ffffff',
+        color: '#0f172a',
+        padding: '24px 28px',
+        borderRadius: 6,
+        border: '1px solid #cbd5e1',
+        boxShadow: '0 4px 18px rgba(15, 23, 42, 0.08)',
+        boxSizing: 'border-box',
+        fontFamily: 'Arial, "Helvetica Neue", Helvetica, sans-serif',
+      }}
+    >
+      {/* Top Header */}
+      <div
+        className="digital-pdf-header"
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'flex-start',
+          gap: 16,
+          paddingBottom: 14,
+          borderBottom: '2.5px solid #0f172a',
+        }}
+      >
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div
+            className="digital-pdf-biz-title"
+            style={{
+              fontSize: 24,
+              fontWeight: 900,
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+              color: '#0f172a',
+              lineHeight: 1.1,
+              wordBreak: 'break-word',
+            }}
+          >
+            {activeBillHeader.businessName || 'EMBROIDERY WORKS'}
+          </div>
+          <div style={{ marginTop: 6, fontSize: 13, fontWeight: 700, color: '#334155', display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+            {activeBillHeader.ownerName ? (
+              <span>Prop: <strong style={{ color: '#0f172a' }}>{activeBillHeader.ownerName}</strong></span>
+            ) : null}
+            {activeBillHeader.mobile ? (
+              <span>Mob: <strong style={{ color: '#0f172a' }}>{activeBillHeader.mobile}</strong></span>
+            ) : null}
+          </div>
+          {activeBillHeader.address ? (
+            <div style={{ marginTop: 3, fontSize: 12, color: '#475569', fontWeight: 600 }}>
+              Address: {activeBillHeader.address}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="digital-pdf-header-right" style={{ textAlign: 'right', flexShrink: 0 }}>
+          <div
+            style={{
+              display: 'inline-block',
+              background: '#0f172a',
+              color: '#ffffff',
+              fontSize: 11,
+              fontWeight: 900,
+              letterSpacing: '0.14em',
+              textTransform: 'uppercase',
+              padding: '4px 12px',
+              borderRadius: 4,
+              marginBottom: 8,
+            }}
+          >
+            INVOICE · {copyBadge}
+          </div>
+          <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a' }}>
+            Book# {bookNo} &nbsp;|&nbsp; Bill# {billNo}
+          </div>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: '#475569', marginTop: 2 }}>
+            Date: <strong style={{ color: '#0f172a' }}>{formatDisplayDate(billDate)}</strong>
+          </div>
+        </div>
+      </div>
+
+      {/* Bill To Card */}
+      <div
+        style={{
+          marginTop: 14,
+          marginBottom: 16,
+          padding: '10px 14px',
+          background: '#f8fafc',
+          border: '1px solid #cbd5e1',
+          borderLeft: '4px solid #0f172a',
+          borderRadius: 6,
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 10,
+        }}
+      >
+        <div>
+          <div style={{ fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b' }}>
+            Bill To
+          </div>
+          <div style={{ fontSize: 17, fontWeight: 900, color: '#0f172a', marginTop: 1 }}>
+            {ownerName || '—'}
+          </div>
+        </div>
+        <div style={{ textAlign: 'right' }}>
+          <div style={{ fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b' }}>
+            Lots / Total Suits
+          </div>
+          <div style={{ fontSize: 14, fontWeight: 800, color: '#0f172a', marginTop: 1 }}>
+            {validSlipLots.length} {validSlipLots.length === 1 ? 'Lot' : 'Lots'} · {totalQty.toLocaleString()} Suits
+          </div>
+        </div>
+      </div>
+
+      {/* Dynamic Lots Table (Only actual rows — clean & bold) */}
+      <div className="digital-pdf-table-wrap" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch', marginBottom: 18 }}>
+      <table
+        className="digital-pdf-table"
+        style={{
+          width: '100%',
+          borderCollapse: 'collapse',
+          border: '1px solid #cbd5e1',
+          marginBottom: 0,
+        }}
+      >
+        <thead>
+          <tr style={{ backgroundColor: '#0f172a', color: '#ffffff' }}>
+            <th style={{ padding: '9px 8px', width: 42, textAlign: 'center', fontSize: 11.5, fontWeight: 800, border: '1px solid #0f172a', backgroundColor: '#0f172a', color: '#ffffff' }}>SR#</th>
+            <th style={{ padding: '9px 10px', textAlign: 'left', fontSize: 11.5, fontWeight: 800, border: '1px solid #0f172a', backgroundColor: '#0f172a', color: '#ffffff' }}>LOT#</th>
+            <th style={{ padding: '9px 10px', textAlign: 'left', fontSize: 11.5, fontWeight: 800, border: '1px solid #0f172a', backgroundColor: '#0f172a', color: '#ffffff' }}>DESIGN#</th>
+            <th style={{ padding: '9px 10px', width: 76, textAlign: 'right', fontSize: 11.5, fontWeight: 800, border: '1px solid #0f172a', backgroundColor: '#0f172a', color: '#ffffff' }}>QTY</th>
+            <th style={{ padding: '9px 10px', width: 84, textAlign: 'right', fontSize: 11.5, fontWeight: 800, border: '1px solid #0f172a', backgroundColor: '#0f172a', color: '#ffffff' }}>RATE</th>
+            <th style={{ padding: '9px 12px', width: 140, textAlign: 'right', fontSize: 11.5, fontWeight: 800, border: '1px solid #0f172a', backgroundColor: '#0f172a', color: '#ffffff' }}>AMOUNT (RS)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {validSlipLots.length === 0 ? (
+            <tr>
+              <td colSpan={6} style={{ padding: '18px 12px', textAlign: 'center', color: '#64748b', fontSize: 13, fontStyle: 'italic' }}>
+                No lots added to this bill.
+              </td>
+            </tr>
+          ) : (
+            validSlipLots.map((l, idx) => (
+              <tr key={idx} style={{ background: idx % 2 === 0 ? '#ffffff' : '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                <td style={{ padding: '8px 8px', textAlign: 'center', fontSize: 12.5, fontWeight: 700, color: '#475569', borderRight: '1px solid #e2e8f0' }}>
+                  {idx + 1}
+                </td>
+                <td style={{ padding: '8px 10px', fontSize: 13.5, fontWeight: 900, color: '#0f172a', borderRight: '1px solid #e2e8f0' }}>
+                  <span>{formatBillLotNo(l)}</span>
+                  {l.note ? (
+                    <span style={{ fontSize: 11.5, color: '#475569', fontWeight: 700, marginLeft: 6 }}>
+                      ({l.note})
+                    </span>
+                  ) : null}
+                </td>
+                <td style={{ padding: '8px 10px', fontSize: 13.5, fontWeight: 900, color: '#0f172a', borderRight: '1px solid #e2e8f0' }}>
+                  {l.designNo || '—'}
+                </td>
+                <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13.5, fontWeight: 900, color: '#0f172a', borderRight: '1px solid #e2e8f0' }}>
+                  {l.quantity}
+                </td>
+                <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13.5, fontWeight: 900, color: '#0f172a', borderRight: '1px solid #e2e8f0' }}>
+                  {l.rate}
+                </td>
+                <td style={{ padding: '8px 12px', textAlign: 'right', fontSize: 13.5, fontWeight: 900, color: '#0f172a' }}>
+                  Rs {Number(l.amount).toLocaleString()}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+        <tfoot>
+          <tr style={{ background: '#f1f5f9', borderTop: '2px solid #0f172a' }}>
+            <td colSpan={3} style={{ padding: '9px 10px', fontSize: 12.5, fontWeight: 900, color: '#0f172a', textAlign: 'right' }}>
+              TOTAL ({validSlipLots.length} {validSlipLots.length === 1 ? 'LOT' : 'LOTS'}):
+            </td>
+            <td style={{ padding: '9px 10px', textAlign: 'right', fontSize: 13.5, fontWeight: 900, color: '#0f172a' }}>
+              {totalQty.toLocaleString()}
+            </td>
+            <td style={{ padding: '9px 10px' }}></td>
+            <td style={{ padding: '9px 12px', textAlign: 'right', fontSize: 14, fontWeight: 900, color: '#0f172a' }}>
+              Rs {currentBillTotal.toLocaleString()}
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+      </div>
+
+      {/* Summary & Notes Grid */}
+      <div
+        className="digital-pdf-summary-grid"
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'flex-start',
+          gap: 20,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+          {notes && String(notes).trim() ? (
+            <div style={{ padding: '10px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 6, fontSize: 12, color: '#334155', marginBottom: 14 }}>
+              <strong style={{ color: '#0f172a' }}>Note:</strong> {String(notes).trim()}
+            </div>
+          ) : null}
+          <div style={{ fontSize: 12, color: '#475569', marginTop: 8 }}>
+            <div style={{ fontWeight: 700, color: '#0f172a' }}>Prepared By: ____________________</div>
+            <div style={{ marginTop: 6, fontSize: 11.5, color: '#64748b' }}>
+              Thank you for your business!
+            </div>
+          </div>
+        </div>
+
+        <div
+          className="digital-pdf-summary-box"
+          style={{
+            width: 330,
+            maxWidth: '100%',
+            border: '1.5px solid #cbd5e1',
+            borderRadius: 8,
+            overflow: 'hidden',
+            background: '#ffffff',
+          }}
+        >
+          <div style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, color: '#334155' }}>
+              <span>Current Work (Lots Total):</span>
+              <span style={{ color: '#0f172a', fontWeight: 800 }}>Rs {currentBillTotal.toLocaleString()}</span>
+            </div>
+            {prevBillTotal > 0 && (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#334155', fontWeight: 600 }}>
+                  <span>+ Previous Unpaid Bill ({prevBillNo || 'Previous'}):</span>
+                  <span style={{ fontWeight: 700 }}>+Rs {prevBillTotal.toLocaleString()}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#0f172a', fontWeight: 800, borderTop: '1px dashed #cbd5e1', paddingTop: 5 }}>
+                  <span>= Total Work:</span>
+                  <span>Rs {kulKaamTotal.toLocaleString()}</span>
+                </div>
+              </>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, color: Number(sabqaBaqaya || 0) < 0 ? '#059669' : '#334155' }}>
+              <span>{Number(sabqaBaqaya || 0) < 0 ? '− Advance Surplus:' : '+ Previous Balance:'}</span>
+              <span style={{ fontWeight: 800 }}>
+                {Number(sabqaBaqaya || 0) < 0 ? '−' : '+'}Rs {Math.abs(Number(sabqaBaqaya || 0)).toLocaleString()}
+              </span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, color: '#0f172a', borderTop: '1px solid #cbd5e1', paddingTop: 6 }}>
+              <span>= Gross Total:</span>
+              <span>
+                {grossTotal < 0 ? '−' : ''}Rs {Math.abs(grossTotal).toLocaleString()}
+              </span>
+            </div>
+
+            {validPayments.length > 0 && (
+              <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: 6 }}>
+                {groupedPaymentsByDate.map(([dateKey, items]) => (
+                  <div key={dateKey} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#047857', fontWeight: 700 }}>
+                    <span>− Received ({dateKey}):</span>
+                    <span>−Rs {items.reduce((s, x) => s + Number(x.amount || 0), 0).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {totalKatoti > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, color: '#b91c1c', fontWeight: 700 }}>
+                <span>− {katotiTitle || 'Deduction'}:</span>
+                <span>−Rs {totalKatoti.toLocaleString()}</span>
+              </div>
+            )}
+          </div>
+
+          {(validPayments.length > 0 || totalKatoti > 0 || grossTotal >= 0) && (
+            <div
+              style={{
+                background: '#0f172a',
+                color: '#ffffff',
+                padding: '10px 14px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontWeight: 900,
+                fontSize: 14.5,
+              }}
+            >
+              <span>
+                {grandTotalBaqaya < 0 ? '= NET ADVANCE' : '= NET PAYABLE (BAQAYA)'}
+              </span>
+              <span style={{ textAlign: 'right' }}>
+                {formatLakhCrore(Math.abs(grandTotalBaqaya)) ? (
+                  <span style={{ fontSize: 11, fontWeight: 600, opacity: 0.85, marginRight: 6 }}>
+                    ({formatLakhCrore(Math.abs(grandTotalBaqaya))})
+                  </span>
+                ) : null}
+                Rs {Math.abs(grandTotalBaqaya).toLocaleString()}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <Modal
       wide
       overlayClassName="owner-bill-modal-overlay"
       title={
-        <div className="owner-bill-modal-header-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div
+          className="owner-bill-modal-header-row"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            flexWrap: 'wrap',
+            gap: 10,
+            paddingRight: 16,
+            boxSizing: 'border-box',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
             <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-primary)' }}>
               Bill To: {ownerName || 'Party'} — Bill #{billNo} (Book {bookNo})
             </span>
           </div>
-          <div style={{ display: 'flex', gap: 6, marginRight: 20 }} className="hide-print owner-bill-modal-tabs">
-            <button
-              type="button"
-              onClick={() => setActiveTab('form')}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              flexWrap: 'wrap',
+              marginLeft: 'auto',
+            }}
+            className="hide-print owner-bill-header-right"
+          >
+            <span
+              className="owner-bill-header-net-pill"
               style={{
                 fontSize: 12,
-                fontWeight: 700,
-                padding: '6px 12px',
+                fontWeight: 800,
+                padding: '5px 10px',
                 borderRadius: 20,
-                border: activeTab === 'form' ? '1.5px solid var(--primary-light, #3b82f6)' : '1px solid var(--border)',
-                background: activeTab === 'form' ? 'var(--primary, #1e40af)' : 'var(--card-bg)',
-                color: activeTab === 'form' ? '#ffffff' : 'var(--text-secondary)',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
+                background:
+                  grandTotalBaqaya < 0
+                    ? 'var(--success-bg, #f0fdf4)'
+                    : 'var(--primary-bg, #eff6ff)',
+                color:
+                  grandTotalBaqaya < 0
+                    ? 'var(--success, #15803d)'
+                    : 'var(--primary, #1e40af)',
+                border: '1px solid var(--border)',
+                whiteSpace: 'nowrap',
               }}
             >
-              📝 Simple Entry Form
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('preview')}
-              style={{
-                fontSize: 12,
-                fontWeight: 700,
-                padding: '6px 12px',
-                borderRadius: 20,
-                border: activeTab === 'preview' ? '1.5px solid var(--primary-light, #3b82f6)' : '1px solid var(--border)',
-                background: activeTab === 'preview' ? 'var(--primary, #1e40af)' : 'var(--card-bg)',
-                color: activeTab === 'preview' ? '#ffffff' : 'var(--text-secondary)',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              📄 Bill Pad (1-Page Print)
-            </button>
+              {grandTotalBaqaya < 0 ? 'Advance:' : 'Kul Baqaya:'} Rs{' '}
+              {Math.abs(grandTotalBaqaya).toLocaleString()}
+            </span>
+            <div style={{ display: 'flex', gap: 6 }} className="owner-bill-modal-tabs">
+              <button
+                type="button"
+                onClick={() => setActiveTab('form')}
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  padding: '6px 12px',
+                  borderRadius: 20,
+                  border: activeTab === 'form' ? '1.5px solid var(--primary-light, #3b82f6)' : '1px solid var(--border)',
+                  background: activeTab === 'form' ? 'var(--primary, #1e40af)' : 'var(--card-bg)',
+                  color: activeTab === 'form' ? '#ffffff' : 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                📝 Simple Entry Form
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('preview')}
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  padding: '6px 12px',
+                  borderRadius: 20,
+                  border: activeTab === 'preview' ? '1.5px solid var(--primary-light, #3b82f6)' : '1px solid var(--border)',
+                  background: activeTab === 'preview' ? 'var(--primary, #1e40af)' : 'var(--card-bg)',
+                  color: activeTab === 'preview' ? '#ffffff' : 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                📄 Bill Pad (1-Page Print)
+              </button>
+            </div>
           </div>
         </div>
       }
@@ -1553,6 +2107,16 @@ export default function OwnerBillModal({
                   }}
                 />
               </div>
+
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setShowHeaderEditor((prev) => !prev)}
+                style={{ fontWeight: 700, whiteSpace: 'nowrap' }}
+                title="Customize your Name, Mobile, Embroidery Name & Address on bill"
+              >
+                {showHeaderEditor ? '✕ Close Header' : '✏️ Bill Header'}
+              </button>
             </div>
 
             {/* Sabqa Baqaya / Advance Surplus Highlight Box */}
@@ -1603,6 +2167,102 @@ export default function OwnerBillModal({
           {lastBillInfo && (
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: -6, paddingLeft: 4 }}>
               💡 {lastBillInfo} Previous balance carried forward from last finalized bill.
+            </div>
+          )}
+
+          {showHeaderEditor && (
+            <div
+              className="owner-bill-surface"
+              style={{
+                padding: '12px 14px',
+                borderRadius: 10,
+                border: '1px solid var(--primary-light, #3b82f6)',
+                background: 'var(--card-bg)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+                  Bill Header Settings (Har Admin apna Name, Mobile, Shop Name &amp; Address set kar sakta hai)
+                </strong>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => {
+                      setHeaderDraft(defaultBillHeader);
+                      setShowHeaderEditor(false);
+                    }}
+                    disabled={savingHeader}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    onClick={handleSaveBillHeader}
+                    disabled={savingHeader}
+                  >
+                    {savingHeader ? 'Saving...' : 'Save Header'}
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                    Proprietor / Owner Name
+                  </label>
+                  <input
+                    type="text"
+                    className="owner-bill-input"
+                    placeholder="e.g. Mian Waqas"
+                    value={headerDraft.ownerName}
+                    onChange={(e) => setHeaderDraft((p) => ({ ...p, ownerName: e.target.value }))}
+                    style={{ width: '100%', padding: '6px 8px', fontSize: 12.5, fontWeight: 600 }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                    Mobile Number
+                  </label>
+                  <input
+                    type="text"
+                    className="owner-bill-input"
+                    placeholder="e.g. 0300-0840719"
+                    value={headerDraft.mobile}
+                    onChange={(e) => setHeaderDraft((p) => ({ ...p, mobile: e.target.value }))}
+                    style={{ width: '100%', padding: '6px 8px', fontSize: 12.5, fontWeight: 600 }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                    Embroidery / Business Name
+                  </label>
+                  <input
+                    type="text"
+                    className="owner-bill-input"
+                    placeholder="e.g. RS EMBROIDERY"
+                    value={headerDraft.businessName}
+                    onChange={(e) => setHeaderDraft((p) => ({ ...p, businessName: e.target.value }))}
+                    style={{ width: '100%', padding: '6px 8px', fontSize: 12.5, fontWeight: 600 }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                    Address
+                  </label>
+                  <input
+                    type="text"
+                    className="owner-bill-input"
+                    placeholder="e.g. Kot Hanif Sheikhupura Road 4 Km Muridke"
+                    value={headerDraft.address}
+                    onChange={(e) => setHeaderDraft((p) => ({ ...p, address: e.target.value }))}
+                    style={{ width: '100%', padding: '6px 8px', fontSize: 12.5, fontWeight: 600 }}
+                  />
+                </div>
+              </div>
             </div>
           )}
 
@@ -2334,6 +2994,15 @@ export default function OwnerBillModal({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                onClick={() => handleDownloadPdf()}
+                style={{ fontWeight: 700, color: 'var(--primary, #1e40af)' }}
+                title="App ke andar se direct PDF file download karein"
+              >
+                📥 Download PDF
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
                 onClick={() => setActiveTab('preview')}
                 style={{ fontWeight: 700 }}
               >
@@ -2369,217 +3038,293 @@ export default function OwnerBillModal({
         /* 100% Roman Urdu, Ultra-High Contrast Jet Black Text on Pure White Paper   */
         /* ========================================================================= */
         <div>
-          {/* Action Toolbar on Top (Hidden during Print) */}
+          {/* Action Toolbar on Top (Compact 2-row Bar — zero wasted space on desktop & mobile) */}
           <div
             className="hide-print owner-bill-preview-toolbar"
             style={{
               display: 'flex',
               flexDirection: 'column',
-              gap: 10,
-              marginBottom: 14,
+              gap: 8,
+              marginBottom: 10,
               background: 'var(--card-bg)',
-              padding: '12px 16px',
+              padding: '10px 14px',
               borderRadius: 10,
               border: '1px solid var(--border)',
               boxShadow: '0 1px 4px rgba(0, 0, 0, 0.04)',
             }}
           >
-            {/* Tier 1: Navigation (Left) + View / Print Mode Controls (Right) */}
+            {/* Tier 1: Edit Button + Layouts + Options All Inline */}
             <div
               className="owner-bill-toolbar-tier1"
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                gap: 12,
+                gap: 8,
                 flexWrap: 'wrap',
               }}
             >
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm owner-bill-back-btn"
-                onClick={() => setActiveTab('form')}
-                style={{
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 14px',
-                  fontSize: 12.5,
-                }}
-              >
-                <span>←</span>
-                <span>Edit Bill Details</span>
-              </button>
-
-              {/* View / Print Controls Group (Clean Segmented Pill + Options) */}
               <div
                 className="owner-bill-preview-controls-group"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
                   gap: 8,
                   flexWrap: 'wrap',
+                  width: '100%',
                 }}
               >
-                <div
-                  className="owner-bill-layout-switcher"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    background: 'var(--body-bg, #f1f5f9)',
-                    borderRadius: 7,
-                    padding: 3,
-                    border: '1px solid var(--border)',
-                  }}
-                >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }} className="owner-bill-tier1-left">
                   <button
                     type="button"
-                    onClick={() => setPrintLayout('1-up-landscape')}
+                    className="btn btn-secondary btn-sm owner-bill-back-btn"
+                    onClick={() => setActiveTab('form')}
                     style={{
-                      fontSize: 12,
                       fontWeight: 700,
-                      padding: '5px 12px',
-                      borderRadius: 5,
-                      border: 'none',
-                      background: printLayout === '1-up-landscape' ? 'var(--primary, #1e40af)' : 'transparent',
-                      color: printLayout === '1-up-landscape' ? '#ffffff' : 'var(--text-secondary)',
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '5px 11px',
+                      fontSize: 12,
+                      height: 32,
                     }}
-                    title="A4 page par 1 single bill horizontally print karein"
                   >
-                    📄 Single Bill (A4 Half-Sheet)
+                    <span>←</span>
+                    <span>Edit Bill</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setPrintLayout('2-up')}
+
+                  <div
+                    className="owner-bill-layout-switcher"
                     style={{
-                      fontSize: 12,
-                      fontWeight: 700,
-                      padding: '5px 12px',
-                      borderRadius: 5,
-                      border: 'none',
-                      background: printLayout === '2-up' ? 'var(--primary, #1e40af)' : 'transparent',
-                      color: printLayout === '2-up' ? '#ffffff' : 'var(--text-secondary)',
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      background: 'var(--body-bg, #f1f5f9)',
+                      borderRadius: 7,
+                      padding: 3,
+                      border: '1px solid var(--border)',
                     }}
-                    title="A4 page par aik sath 2 bills print karein"
                   >
-                    📑 Double Bill (1 Original + 1 Copy)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPrintLayout('1-up-portrait')}
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 700,
-                      padding: '5px 12px',
-                      borderRadius: 5,
-                      border: 'none',
-                      background: printLayout === '1-up-portrait' ? 'var(--primary, #1e40af)' : 'transparent',
-                      color: printLayout === '1-up-portrait' ? '#ffffff' : 'var(--text-secondary)',
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease',
-                    }}
-                    title="Pehle se kati hui 14.8×21cm slip par print karein"
-                  >
-                    🏷️ Pre-Cut Slip (14.8×21cm)
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintLayout('1-up-landscape')}
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        padding: '5px 10px',
+                        borderRadius: 5,
+                        border: 'none',
+                        background: printLayout === '1-up-landscape' ? 'var(--primary, #1e40af)' : 'transparent',
+                        color: printLayout === '1-up-landscape' ? '#ffffff' : 'var(--text-secondary)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                      }}
+                      title="A4 page par 1 single bill horizontally print karein"
+                    >
+                      📄 Single Bill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintLayout('2-up')}
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        padding: '5px 10px',
+                        borderRadius: 5,
+                        border: 'none',
+                        background: printLayout === '2-up' ? 'var(--primary, #1e40af)' : 'transparent',
+                        color: printLayout === '2-up' ? '#ffffff' : 'var(--text-secondary)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                      }}
+                      title="A4 page par aik sath 2 bills print karein (Original + Copy)"
+                    >
+                      📑 Double Bill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintLayout('1-up-portrait')}
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        padding: '5px 10px',
+                        borderRadius: 5,
+                        border: 'none',
+                        background: printLayout === '1-up-portrait' ? 'var(--primary, #1e40af)' : 'transparent',
+                        color: printLayout === '1-up-portrait' ? '#ffffff' : 'var(--text-secondary)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                      }}
+                      title="Pehle se kati hui 14.8×21cm slip par print karein"
+                    >
+                      🏷️ Pre-Cut Slip
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintLayout('pdf-a4')}
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        padding: '5px 10px',
+                        borderRadius: 5,
+                        border: 'none',
+                        background: printLayout === 'pdf-a4' ? 'var(--primary, #1e40af)' : 'transparent',
+                        color: printLayout === 'pdf-a4' ? '#ffffff' : 'var(--text-secondary)',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease',
+                      }}
+                      title="Party ko WhatsApp par bhejne ke liye saaf Digital PDF"
+                    >
+                      📱 Digital PDF
+                    </button>
+                  </div>
                 </div>
 
-                <label
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color: showCutLine ? 'var(--primary, #1e40af)' : 'var(--text-secondary)',
-                    cursor: 'pointer',
-                    background: 'var(--card-bg)',
-                    padding: '5px 10px',
-                    borderRadius: 6,
-                    border: '1px solid var(--border)',
-                    height: 32,
-                    boxSizing: 'border-box',
-                  }}
-                  title="Center cut line show karein ya nahi"
-                >
-                  <input
-                    type="checkbox"
-                    checked={showCutLine}
-                    onChange={(e) => setShowCutLine(e.target.checked)}
-                    style={{ accentColor: 'var(--primary, #1e40af)', cursor: 'pointer' }}
-                  />
-                  ✂ Center Cut Line
-                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }} className="owner-bill-tier1-options">
+                  {(printLayout === '1-up-landscape' || printLayout === '2-up') && (
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        color: showCutLine ? 'var(--primary, #1e40af)' : 'var(--text-secondary)',
+                        cursor: 'pointer',
+                        background: 'var(--card-bg)',
+                        padding: '4px 9px',
+                        borderRadius: 6,
+                        border: '1px solid var(--border)',
+                        height: 32,
+                        boxSizing: 'border-box',
+                      }}
+                      title="Center cut line show karein ya nahi"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={showCutLine}
+                        onChange={(e) => setShowCutLine(e.target.checked)}
+                        style={{ accentColor: 'var(--primary, #1e40af)', cursor: 'pointer' }}
+                      />
+                      ✂ Cut Line
+                    </label>
+                  )}
 
-                {printLayout === '2-up' ? (
-                  <button
-                    type="button"
-                    className="owner-bill-badge-toggle"
-                    onClick={() => setDoubleBadgeType((prev) => (prev === 'original-factory' ? 'both-original' : 'original-factory'))}
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 700,
-                      padding: '5px 10px',
-                      borderRadius: 6,
-                      border: '1px solid var(--border)',
-                      background: 'var(--card-bg)',
-                      color: 'var(--primary, #1e40af)',
-                      cursor: 'pointer',
-                      height: 32,
-                    }}
-                    title="Toggle: 1 Original + 1 Copy ya Dono Original"
-                  >
-                    🏷️ {doubleBadgeType === 'both-original' ? 'Badge: Dono ORIGINAL' : 'Badge: 1 Original + 1 Copy'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="owner-bill-badge-toggle"
-                    onClick={() => setSingleBadge((prev) => (prev === 'ORIGINAL' ? 'FACTORY COPY' : 'ORIGINAL'))}
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 700,
-                      padding: '5px 10px',
-                      borderRadius: 6,
-                      border: '1px solid var(--border)',
-                      background: 'var(--card-bg)',
-                      color: 'var(--primary, #1e40af)',
-                      cursor: 'pointer',
-                      height: 32,
-                    }}
-                    title="Toggle: ORIGINAL ya FACTORY COPY"
-                  >
-                    🏷️ Badge: {singleBadge}
-                  </button>
-                )}
+                  {printLayout === '2-up' ? (
+                    <button
+                      type="button"
+                      className="owner-bill-badge-toggle"
+                      onClick={() => setDoubleBadgeType((prev) => (prev === 'original-factory' ? 'both-original' : 'original-factory'))}
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        border: '1px solid var(--border)',
+                        background: 'var(--card-bg)',
+                        color: 'var(--primary, #1e40af)',
+                        cursor: 'pointer',
+                        height: 32,
+                      }}
+                      title="Toggle: 1 Original + 1 Copy ya Dono Original"
+                    >
+                      🏷️ {doubleBadgeType === 'both-original' ? 'Dono ORIGINAL' : '1 Orig + 1 Copy'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="owner-bill-badge-toggle"
+                      onClick={() => setSingleBadge((prev) => (prev === 'ORIGINAL' ? 'FACTORY COPY' : 'ORIGINAL'))}
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        border: '1px solid var(--border)',
+                        background: 'var(--card-bg)',
+                        color: 'var(--primary, #1e40af)',
+                        cursor: 'pointer',
+                        height: 32,
+                      }}
+                      title="Toggle: ORIGINAL ya FACTORY COPY"
+                    >
+                      🏷️ {singleBadge}
+                    </button>
+                  )}
+
+                  {printLayout === 'pdf-a4' && (
+                    <div
+                      className="owner-bill-pdf-size-toggle"
+                      style={{
+                        display: 'inline-flex',
+                        background: 'var(--body-bg, #f1f5f9)',
+                        borderRadius: 6,
+                        padding: 2,
+                        border: '1px solid var(--border)',
+                        gap: 2,
+                        height: 32,
+                        alignItems: 'center',
+                      }}
+                      title="PDF page size choose karein (A4 full page ya A5 compact mobile slip)"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPdfPageSize('a4')}
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          padding: '4px 9px',
+                          borderRadius: 5,
+                          border: 'none',
+                          background: pdfPageSize === 'a4' ? 'var(--primary, #1e40af)' : 'transparent',
+                          color: pdfPageSize === 'a4' ? '#ffffff' : 'var(--text-secondary)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        A4 Full
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPdfPageSize('a5')}
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          padding: '4px 9px',
+                          borderRadius: 5,
+                          border: 'none',
+                          background: pdfPageSize === 'a5' ? 'var(--primary, #1e40af)' : 'transparent',
+                          color: pdfPageSize === 'a5' ? '#ffffff' : 'var(--text-secondary)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        A5 Compact
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
-            {/* Tier 2: Action Bar (Full Width, Perfectly Balanced Edge to Edge) */}
+            {/* Tier 2: Action Bar (Share + PDF + Print + Save cleanly balanced) */}
             <div
               className="owner-bill-toolbar-tier2"
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                gap: 12,
+                gap: 8,
                 borderTop: '1px solid var(--border)',
-                paddingTop: 10,
+                paddingTop: 8,
                 flexWrap: 'wrap',
               }}
             >
               {/* Left: WhatsApp Sharing Suite */}
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }} className="owner-bill-tier2-left">
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={copyWhatsAppText}
-                  style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5, padding: '6px 14px' }}
+                  style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5, padding: '6px 12px', fontSize: 12 }}
                 >
                   <span>📋</span>
                   <span>Copy WhatsApp</span>
@@ -2595,7 +3340,8 @@ export default function OwnerBillModal({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 5,
-                    padding: '6px 14px',
+                    padding: '6px 12px',
+                    fontSize: 12,
                   }}
                   title="Direct WhatsApp khol kar summary send karein"
                 >
@@ -2604,8 +3350,27 @@ export default function OwnerBillModal({
                 </button>
               </div>
 
-              {/* Right: Print & Finalize Save */}
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              {/* Right: Download PDF, Print & Finalize Save */}
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }} className="owner-bill-tier2-right">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm btn-download-pdf"
+                  onClick={() => handleDownloadPdf()}
+                  style={{
+                    fontWeight: 800,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '6px 14px',
+                    fontSize: 12.5,
+                    borderColor: 'var(--primary-light, #3b82f6)',
+                    color: 'var(--primary, #1e40af)',
+                  }}
+                  title="Browser print kholne ke baghair seedhi PDF file download karein"
+                >
+                  <span>📥</span>
+                  <span>Download PDF ({pdfPageSize.toUpperCase()})</span>
+                </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm btn-print-action"
@@ -2614,14 +3379,14 @@ export default function OwnerBillModal({
                     fontWeight: 800,
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 6,
-                    padding: '7px 18px',
+                    gap: 5,
+                    padding: '6px 14px',
                     fontSize: 12.5,
                     borderColor: 'var(--border)',
                   }}
                 >
                   <span>🖨️</span>
-                  <span>Print Bill / PDF</span>
+                  <span>Print Bill</span>
                 </button>
                 <button
                   type="button"
@@ -2633,8 +3398,8 @@ export default function OwnerBillModal({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 6,
-                    padding: '7px 22px',
-                    fontSize: 13,
+                    padding: '6px 18px',
+                    fontSize: 12.5,
                     boxShadow: '0 2px 8px rgba(37, 99, 235, 0.3)',
                   }}
                 >
@@ -2672,11 +3437,17 @@ export default function OwnerBillModal({
               style={{
                 display: 'flex',
                 flexDirection: 'row',
-                justifyContent: printLayout === '1-up-portrait' ? 'center' : 'space-between',
-                alignItems: 'stretch',
+                justifyContent: printLayout === '1-up-portrait' || printLayout === 'pdf-a4' ? 'center' : 'space-between',
+                alignItems: printLayout === 'pdf-a4' ? 'flex-start' : 'stretch',
                 width: '100%',
-                maxWidth: printLayout === '1-up-portrait' ? '490px' : '1020px',
-                minHeight: printLayout === '1-up-portrait' ? '680px' : '710px',
+                maxWidth:
+                  printLayout === '1-up-portrait'
+                    ? '490px'
+                    : printLayout === 'pdf-a4'
+                      ? (pdfPageSize === 'a5' ? '580px' : '820px')
+                      : '1020px',
+                height: 'auto',
+                minHeight: printLayout === '1-up-portrait' ? '680px' : printLayout === 'pdf-a4' ? 'auto' : '710px',
                 margin: '0 auto',
                 boxSizing: 'border-box',
                 position: 'relative',
@@ -2684,7 +3455,7 @@ export default function OwnerBillModal({
             >
             {printLayout === '2-up' && (
               <>
-                <div className="official-bill-half-pane" style={{ flex: '0 0 50%', width: '50%', minWidth: 0, display: 'flex', padding: '0 4px', boxSizing: 'border-box', height: '100%' }}>
+                <div className="official-bill-half-pane" style={{ flex: '0 0 50%', width: '50%', minWidth: 0, display: 'flex', flexDirection: 'column', padding: '0 4px', boxSizing: 'border-box' }}>
                   {renderBillSlip('ORIGINAL')}
                 </div>
                 {showCutLine && (
@@ -2705,7 +3476,7 @@ export default function OwnerBillModal({
                     <span className="cut-scissors-bottom" style={{ position: 'absolute', bottom: 6, left: -6, fontSize: 11, background: '#ffffff', color: '#000000', lineHeight: 1 }}>✂</span>
                   </div>
                 )}
-                <div className="official-bill-half-pane" style={{ flex: '0 0 50%', width: '50%', minWidth: 0, display: 'flex', padding: '0 4px', boxSizing: 'border-box', height: '100%' }}>
+                <div className="official-bill-half-pane" style={{ flex: '0 0 50%', width: '50%', minWidth: 0, display: 'flex', flexDirection: 'column', padding: '0 4px', boxSizing: 'border-box' }}>
                   {renderBillSlip(doubleBadgeType === 'both-original' ? 'ORIGINAL' : 'FACTORY COPY')}
                 </div>
               </>
@@ -2713,7 +3484,7 @@ export default function OwnerBillModal({
 
             {printLayout === '1-up-landscape' && (
               <>
-                <div className="official-bill-half-pane" style={{ flex: '0 0 50%', width: '50%', minWidth: 0, display: 'flex', padding: '0 4px', boxSizing: 'border-box', height: '100%' }}>
+                <div className="official-bill-half-pane" style={{ flex: '0 0 50%', width: '50%', minWidth: 0, display: 'flex', flexDirection: 'column', padding: '0 4px', boxSizing: 'border-box' }}>
                   {renderBillSlip(singleBadge)}
                 </div>
                 {showCutLine && (
@@ -2768,6 +3539,20 @@ export default function OwnerBillModal({
                 {renderBillSlip(singleBadge)}
               </div>
             )}
+
+            {printLayout === 'pdf-a4' && (
+              <div
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  display: 'flex',
+                  width: '100%',
+                  maxWidth: pdfPageSize === 'a5' ? '580px' : '820px',
+                }}
+              >
+                {renderDigitalPdfInvoice(singleBadge)}
+              </div>
+            )}
           </div>
           </div>
         </div>
@@ -2792,6 +3577,17 @@ export default function OwnerBillModal({
           payments={candidatePayments.filter((p) => p.type === 'Received')}
           currentlySelectedPaymentIds={paymentsList.map((p) => p.paymentId).filter(Boolean)}
           settledPaymentIds={settledPaymentIds}
+          firstBillAnchorMs={firstBillAnchorMs}
+          ownerId={ownerId}
+          onMarkedLegacySettled={(markedIds) => {
+            setSettledPaymentIds((prev) => {
+              const next = new Set(prev);
+              markedIds.forEach((id) => next.add(String(id)));
+              return next;
+            });
+            clearOwnerBillsSessionCache(ownerId);
+            if (typeof onRefreshPayments === 'function') onRefreshPayments();
+          }}
           onClose={() => setShowPaymentPicker(false)}
           onConfirm={handleAddPaymentsFromPicker}
         />
@@ -3020,9 +3816,32 @@ function LotPickerModal({
  * Clean & Powerful Multi-Select Payment Picker Modal
  * Lets user tick multiple received payments (Cash + Online transfers)
  */
-function PaymentPickerModal({ payments, currentlySelectedPaymentIds, settledPaymentIds, onClose, onConfirm }) {
+function PaymentPickerModal({
+  payments,
+  currentlySelectedPaymentIds,
+  settledPaymentIds,
+  firstBillAnchorMs = null,
+  ownerId = '',
+  onMarkedLegacySettled,
+  onClose,
+  onConfirm,
+}) {
   const [selectedIds, setSelectedIds] = useState(new Set(currentlySelectedPaymentIds));
   const [search, setSearch] = useState('');
+  const [showPreBillHistory, setShowPreBillHistory] = useState(false);
+  const [markingLegacy, setMarkingLegacy] = useState(false);
+
+  const preBillHistoricalPayments = useMemo(() => {
+    const selectedSet = new Set(currentlySelectedPaymentIds || []);
+    return payments.filter((p) => {
+      const id = String(p.id || p._id);
+      if (selectedSet.has(id)) return false;
+      if (settledPaymentIds && settledPaymentIds.has(id)) return false;
+      if (p.isLegacySettled) return false;
+      if (p.billedInBillNo != null && p.billedInBillNo !== '' && p.billedInBillNo !== 'none') return false;
+      return isPreFirstBillHistoricalPayment(p, firstBillAnchorMs);
+    });
+  }, [payments, settledPaymentIds, currentlySelectedPaymentIds, firstBillAnchorMs]);
 
   const unbilledPayments = useMemo(() => {
     const selectedSet = new Set(currentlySelectedPaymentIds || []);
@@ -3032,9 +3851,37 @@ function PaymentPickerModal({ payments, currentlySelectedPaymentIds, settledPaym
       if (settledPaymentIds && settledPaymentIds.has(id)) return false;
       if (p.isLegacySettled) return false;
       if (p.billedInBillNo != null && p.billedInBillNo !== '' && p.billedInBillNo !== 'none') return false;
+      if (!showPreBillHistory && isPreFirstBillHistoricalPayment(p, firstBillAnchorMs)) return false;
       return true;
     });
-  }, [payments, settledPaymentIds, currentlySelectedPaymentIds]);
+  }, [payments, settledPaymentIds, currentlySelectedPaymentIds, showPreBillHistory, firstBillAnchorMs]);
+
+  const handleMarkPreBillSettled = async () => {
+    const ids = preBillHistoricalPayments.map((p) => String(p.id || p._id)).filter(Boolean);
+    if (!ids.length) return;
+    setMarkingLegacy(true);
+    try {
+      await apiService.markLegacyOwnerPaymentsSettled(ids, ownerId);
+      if (typeof onMarkedLegacySettled === 'function') onMarkedLegacySettled(ids);
+      setShowPreBillHistory(false);
+      Swal.fire({
+        toast: true,
+        position: 'top-end',
+        icon: 'success',
+        title: `${ids.length} purani payments permanently settled mark ho gayin`,
+        showConfirmButton: false,
+        timer: 2200,
+      });
+    } catch (err) {
+      Swal.fire({
+        icon: 'error',
+        title: 'Failed to mark settled',
+        text: err?.message || 'Could not update historical payments',
+      });
+    } finally {
+      setMarkingLegacy(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     if (!search.trim()) return unbilledPayments;
@@ -3190,6 +4037,51 @@ function PaymentPickerModal({ payments, currentlySelectedPaymentIds, settledPaym
             })
           )}
         </div>
+
+        {/* Pre-Bill Historical Settled Notice (Hidden by default) */}
+        {preBillHistoricalPayments.length > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              background: 'var(--body-bg, #f8fafc)',
+              border: '1px solid var(--border)',
+              fontSize: 11.5,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span>
+              {showPreBillHistory
+                ? `${preBillHistoricalPayments.length} purani (Bill #1 se pehle ki) payments abhi dikhayi ja rahi hain.`
+                : `${preBillHistoricalPayments.length} purani (Bill #1 se pehle ki) settled payments chhupayi gayi hain.`}
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setShowPreBillHistory((prev) => !prev)}
+                style={{ fontWeight: 600 }}
+              >
+                {showPreBillHistory ? 'Hide Old' : 'Show Old'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={handleMarkPreBillSettled}
+                disabled={markingLegacy}
+                style={{ fontWeight: 700, color: 'var(--success, #15803d)' }}
+                title="In purani payments ko database mein permanently Settled mark karein"
+              >
+                {markingLegacy ? 'Marking...' : '✓ Mark Permanently Settled'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Footer Summary */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, flexWrap: 'wrap', gap: 10 }}>

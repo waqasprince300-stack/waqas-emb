@@ -286,11 +286,25 @@ export function ConfirmDialog({ message, onConfirm, onCancel, confirming }) {
   );
 }
 
-/** Smoothly scroll a paginated section back into view after page updates. */
+/** Smoothly scroll a paginated section (or scrollable modal container) back into view on page change. */
 export function scrollToSectionTop(refOrEl, topOffset = 72) {
   const el = refOrEl && typeof refOrEl === 'object' && 'current' in refOrEl ? refOrEl.current : refOrEl;
   if (!el || typeof window === 'undefined') return;
   const run = () => {
+    let scrollParent = el.parentElement;
+    while (scrollParent && scrollParent !== document.body && scrollParent !== document.documentElement) {
+      const style = window.getComputedStyle(scrollParent);
+      const overflowY = style?.overflowY || '';
+      if ((overflowY === 'auto' || overflowY === 'scroll') && scrollParent.scrollHeight > scrollParent.clientHeight + 2) {
+        const parentRect = scrollParent.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const targetTop = Math.max(0, scrollParent.scrollTop + (elRect.top - parentRect.top) - 12);
+        scrollParent.scrollTo({ top: targetTop, behavior: 'smooth' });
+        return;
+      }
+      scrollParent = scrollParent.parentElement;
+    }
+
     const rect = el.getBoundingClientRect();
     const isMobile = window.innerWidth <= 768;
     // Keep desktop steady when the section top is already visible so headers don't jump per page height.
