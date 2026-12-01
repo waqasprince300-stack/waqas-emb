@@ -333,13 +333,17 @@ export default function LotMobileViews({
                   const pe = partyEdits[l.id] || {};
                   const hasPv = Boolean(pe.hasPartyVoiceNote || pe.partyVoiceNote);
                   const hasAv = Boolean(pe.hasAdminVoiceNote || pe.adminVoiceNote);
-                  if (!pe.adminNotes && !pe.notes && !hasPv && !hasAv) return null;
+                  const cardAdminText =
+                    String(pe.adminNotes || '').trim() === String(l.description || '').trim()
+                      ? ''
+                      : pe.adminNotes || '';
+                  if (!cardAdminText && !pe.notes && !hasPv && !hasAv) return null;
                   return (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 6 }}>
                       <NoteReadOnlyBox
                         compact
                         title="Admin"
-                        text={pe.adminNotes || ''}
+                        text={cardAdminText}
                         lotId={l.id}
                         voiceSrc={pe.adminVoiceNote || ''}
                         hasVoiceNote={hasAv}

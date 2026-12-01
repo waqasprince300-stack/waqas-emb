@@ -25,22 +25,21 @@ import {
   resolveItemTypeFields,
   normalizeFabric,
 } from '../../utils/ghausiaHelpers';
-function LotForm({
-  initial,
-  initialPartyEdit = null,
-  onSave,
-  onClose,
-  parties,
-  saving,
-  pickWorkspaceForNewLot,
-  workspaceOwnerOptions,
-  defaultNewLotOwnerId,
-  onJumpToLinkedLot,
-  onSeparateBill,
+/**
+ * Manage admin written/voice note state, lazy hydration, and dirty-diff
+ * serialization for a lot or its linked dupatta.
+ */
+function useLotPartyEditNotes({
+  lotId,
+  initialPartyEdit,
+  fallbackAdminNotes = '',
+  businessOwnerId,
+  locked,
+  patchLotVoiceNotes,
 }) {
-  const { patchLotVoiceNotes } = useApp();
-  const [adminNotes, setAdminNotes] = useState(() => initialPartyEdit?.adminNotes || '');
-  const initialAdminNotesRef = useRef(initialPartyEdit?.adminNotes || '');
+  const seedAdminNotes = initialPartyEdit?.adminNotes || fallbackAdminNotes || '';
+  const [adminNotes, setAdminNotes] = useState(() => seedAdminNotes);
+  const initialAdminNotesRef = useRef(seedAdminNotes);
   const adminNotesDirtyRef = useRef(false);
   const [adminVoiceBusy, setAdminVoiceBusy] = useState(false);
   const [adminVoiceNote, setAdminVoiceNote] = useState(() => initialPartyEdit?.adminVoiceNote || '');
@@ -53,13 +52,9 @@ function LotForm({
   const [partyVoiceNoteDuration, setPartyVoiceNoteDuration] = useState(() =>
     Number(initialPartyEdit?.partyVoiceNoteDuration || 0)
   );
-  const rawInitialStatus = String(initial?.status || '').toLowerCase().trim();
-  const isAdminNoteLocked = Boolean(
-    initial && (rawInitialStatus === 'completed' || rawInitialStatus === 'received back')
-  );
+  const [partyNotes, setPartyNotes] = useState(() => initialPartyEdit?.notes || '');
 
   useEffect(() => {
-    const lotId = initial?.id || initial?._id;
     const hasPv = Boolean(initialPartyEdit?.hasPartyVoiceNote || initialPartyEdit?.partyVoiceNote);
     const hasAv = Boolean(initialPartyEdit?.hasAdminVoiceNote || initialPartyEdit?.adminVoiceNote);
     if (!lotId || ((!hasPv || initialPartyEdit?.partyVoiceNote) && (!hasAv || initialPartyEdit?.adminVoiceNote))) {
@@ -69,7 +64,7 @@ function LotForm({
     apiService
       .getPartyEditByLotId(lotId, {
         includeVoiceNotes: true,
-        businessOwnerId: initial?.businessOwnerId || undefined,
+        businessOwnerId: businessOwnerId || undefined,
       })
       .then((row) => {
         if (cancelled || !row) return;
@@ -80,7 +75,7 @@ function LotForm({
           adminVoiceNoteDuration: row.adminVoiceNoteDuration || 0,
         });
         if (!adminNotesDirtyRef.current && row.adminNotes !== undefined) {
-          const nextNotes = row.adminNotes ?? '';
+          const nextNotes = (row.adminNotes ?? '') || fallbackAdminNotes || '';
           initialAdminNotesRef.current = nextNotes;
           setAdminNotes(nextNotes);
         }
@@ -88,14 +83,152 @@ function LotForm({
           setAdminVoiceNote(row.adminVoiceNote || '');
           setAdminVoiceNoteDuration(Number(row.adminVoiceNoteDuration || 0));
         }
+        if (row.notes !== undefined) {
+          setPartyNotes(row.notes || '');
+        }
         setPartyVoiceNote(row.partyVoiceNote || '');
         setPartyVoiceNoteDuration(Number(row.partyVoiceNoteDuration || 0));
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
     };
-  }, [initial?.id, initial?._id, initial?.businessOwnerId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [lotId, businessOwnerId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleAdminNotesChange = (val) => {
+    setAdminNotes(val);
+    adminNotesDirtyRef.current = true;
+  };
+
+  const handleAdminVoiceChange = (audio, dur) => {
+    setAdminVoiceNote(audio);
+    setAdminVoiceNoteDuration(dur);
+    adminVoiceDirtyRef.current = true;
+    setAdminVoiceDirty(true);
+  };
+
+  const buildNoteMeta = () => {
+    if (locked) return null;
+    if (adminNotes === initialAdminNotesRef.current && !adminVoiceDirty) return null;
+    return {
+      adminNotes,
+      ...(adminVoiceDirty ? { adminVoiceNote, adminVoiceNoteDuration } : {}),
+    };
+  };
+
+  return {
+    adminNotes,
+    handleAdminNotesChange,
+    adminVoiceBusy,
+    setAdminVoiceBusy,
+    adminVoiceNote,
+    adminVoiceNoteDuration,
+    hasAdminVoiceNote: adminVoiceDirty
+      ? Boolean(adminVoiceNote)
+      : Boolean(initialPartyEdit?.hasAdminVoiceNote || adminVoiceNote),
+    handleAdminVoiceChange,
+    partyNotes,
+    partyVoiceNote,
+    partyVoiceNoteDuration,
+    hasPartyVoiceNote: Boolean(initialPartyEdit?.hasPartyVoiceNote || partyVoiceNote),
+    buildNoteMeta,
+  };
+}
+
+function LotNoteSection({
+  noteState,
+  label,
+  pillLabel,
+  partyTitle,
+  partyVoiceLabel,
+  placeholder,
+  lockedPlaceholder,
+  lotId,
+  businessOwnerId,
+  locked,
+  containerStyle,
+}) {
+  return (
+    <div style={containerStyle}>
+      <NoteWithVoiceField
+        label={label}
+        roleTone="admin"
+        pillLabel={pillLabel}
+        lotId={lotId}
+        businessOwnerId={businessOwnerId}
+        isParty={false}
+        textValue={noteState.adminNotes}
+        onTextChange={noteState.handleAdminNotesChange}
+        voiceValue={noteState.adminVoiceNote}
+        hasVoiceNote={noteState.hasAdminVoiceNote}
+        duration={noteState.adminVoiceNoteDuration}
+        locked={locked}
+        placeholder={locked ? lockedPlaceholder : placeholder}
+        onVoiceChange={noteState.handleAdminVoiceChange}
+        onBusyChange={noteState.setAdminVoiceBusy}
+      />
+
+      <NoteReadOnlyBox
+        title={partyTitle}
+        text={noteState.partyNotes}
+        lotId={lotId}
+        voiceSrc={noteState.partyVoiceNote}
+        hasVoiceNote={noteState.hasPartyVoiceNote}
+        duration={noteState.partyVoiceNoteDuration}
+        voiceLabel={partyVoiceLabel}
+        roleTone="party"
+        businessOwnerId={businessOwnerId}
+        isParty={false}
+      />
+    </div>
+  );
+}
+
+function LotForm({
+  initial,
+  initialPartyEdit = null,
+  initialDupattaPartyEdit = null,
+  linkedDupattaStatus = '',
+  onSave,
+  onClose,
+  parties,
+  saving,
+  pickWorkspaceForNewLot,
+  workspaceOwnerOptions,
+  defaultNewLotOwnerId,
+  onJumpToLinkedLot,
+  onSeparateBill,
+}) {
+  const { patchLotVoiceNotes } = useApp();
+  const rawInitialStatus = String(initial?.status || '').toLowerCase().trim();
+  const isAdminNoteLocked = Boolean(
+    initial && (rawInitialStatus === 'completed' || rawInitialStatus === 'received back')
+  );
+  const initialLinkedDupattaId =
+    initial && initial.suitComponent !== 'dupatta' && initial.linkedLotId
+      ? initial.linkedLotId
+      : undefined;
+  const rawDupattaStatus = String(linkedDupattaStatus || '').toLowerCase().trim();
+  const isDupattaAdminNoteLocked = Boolean(
+    initialLinkedDupattaId &&
+    (rawDupattaStatus === 'completed' || rawDupattaStatus === 'received back')
+  );
+
+  const mainNotes = useLotPartyEditNotes({
+    lotId: initial?.id || initial?._id,
+    initialPartyEdit,
+    businessOwnerId: initial?.businessOwnerId,
+    locked: isAdminNoteLocked,
+    patchLotVoiceNotes,
+  });
+  const dupattaNotes = useLotPartyEditNotes({
+    lotId: initialLinkedDupattaId,
+    initialPartyEdit: initialDupattaPartyEdit,
+    fallbackAdminNotes: initial?.dupattaDetails?.description || '',
+    businessOwnerId: initial?.businessOwnerId,
+    locked: isDupattaAdminNoteLocked,
+    patchLotVoiceNotes,
+  });
   const blank = {
     lotNumber: '',
     lotNo: '',
@@ -122,24 +255,24 @@ function LotForm({
     suitType: '2-piece',
     isRework: false,
     ownerBillingChoice: 'separate',
-    dupattaDetails: { partyId: '', partyName: '', itemType: '', customFabric: '', fabric: '', quantity: '', billAmount: '' },
+    dupattaDetails: { partyId: '', partyName: '', description: '', itemType: '', customFabric: '', fabric: '', quantity: '', billAmount: '' },
   };
   const itemTypeOptions = useMemo(() => {
     const memory = getRememberedItemTypes();
-    
+
     const cleaned = [];
     const seen = new Set(BASE_FABRICS.map(f => f.toLowerCase()));
-    
+
     for (const t of memory) {
       const mapped = normalizeFabric(t);
       const mappedLower = mapped.toLowerCase();
-      
+
       if (!seen.has(mappedLower)) {
         seen.add(mappedLower);
         cleaned.push(mapped);
       }
     }
-    
+
     return [...BASE_FABRICS, ...cleaned];
   }, []);
 
@@ -181,32 +314,34 @@ function LotForm({
       ownerBillingChoice: initial.ownerBillingChoice || 'separate',
       dupattaDetails: initial.dupattaDetails
         ? {
-            partyId: '',
-            partyName: '',
-            rate: '',
-            customFabric: '',
-            billAmount: '',
-            ...initial.dupattaDetails,
-            itemType:
-              initial.dupattaDetails.itemType ||
-              initial.dupattaDetails.fabric ||
-              '',
-            fabric:
-              initial.dupattaDetails.fabric ||
-              initial.dupattaDetails.itemType ||
-              '',
-            quantity: initial.dupattaDetails.quantity ?? '',
-          }
+          partyId: '',
+          partyName: '',
+          rate: '',
+          customFabric: '',
+          billAmount: '',
+          ...initial.dupattaDetails,
+          itemType:
+            initial.dupattaDetails.itemType ||
+            initial.dupattaDetails.fabric ||
+            '',
+          fabric:
+            initial.dupattaDetails.fabric ||
+            initial.dupattaDetails.itemType ||
+            '',
+          quantity: initial.dupattaDetails.quantity ?? '',
+          description: initial.dupattaDetails.description || '',
+        }
         : {
-            partyId: '',
-            partyName: '',
-            rate: '',
-            fabric: '',
-            itemType: '',
-            customFabric: '',
-            quantity: '',
-            billAmount: '',
-          },
+          partyId: '',
+          partyName: '',
+          description: '',
+          rate: '',
+          fabric: '',
+          itemType: '',
+          customFabric: '',
+          quantity: '',
+          billAmount: '',
+        },
     };
   });
   const [errors, setErrors] = useState({});
@@ -354,7 +489,7 @@ function LotForm({
 
   const handleSave = async () => {
     if (!validate()) return;
-    
+
     const lotNumber = (form.lotNumber || form.lotNo || '').trim();
     // Only prompt "Save without lot number?" for single mode.
     // In serial/manual mode, the lot numbers come from bulkLotNumbers, not form.lotNumber.
@@ -371,7 +506,7 @@ function LotForm({
       });
       if (!confirm.isConfirmed) return;
     }
-    
+
     const quantityValue = Number(form.pieces || 0);
     const finalType = form.itemType === '__custom' ? form.customFabric : form.itemType;
     let finalDupattaDetails = form.dupattaDetails;
@@ -387,6 +522,9 @@ function LotForm({
         rawDQty !== '' && rawDQty != null ? String(rawDQty) : String(quantityValue);
       finalDupattaDetails = {
         ...form.dupattaDetails,
+        description: isDupattaAdminNoteLocked
+          ? (initial?.dupattaDetails?.description || '')
+          : (dupattaNotes.adminNotes || ''),
         fabric: dFinalType,
         itemType: dFinalType,
         quantity: resolvedDQty,
@@ -432,20 +570,36 @@ function LotForm({
       }
     }
 
-    const adminNotesChanged =
-      !isAdminNoteLocked &&
-      (adminNotes !== initialAdminNotesRef.current || adminVoiceDirty);
-    const _adminNoteMeta = adminNotesChanged
-      ? {
-          adminNotes,
-          ...(adminVoiceDirty
-            ? { adminVoiceNote, adminVoiceNoteDuration }
-            : {}),
-        }
-      : null;
+    const _adminNoteMeta = mainNotes.buildNoteMeta();
+    const _dupattaAdminNoteMeta =
+      form.suitType === '3-piece' && (!initial || initial.suitComponent !== 'dupatta')
+        ? dupattaNotes.buildNoteMeta()
+        : null;
 
-    // Strip form-only fields that should not leak to the API payload
-    const { manualLotNumbersRaw: _stripManual, lotCreationMode: _stripMode, ...cleanForm } = form;
+    // Strip form-only and server-managed fields so editing a completed/billed lot never leaks internal state
+    const {
+      manualLotNumbersRaw: _stripManual,
+      lotCreationMode: _stripMode,
+      _id: _stripMongoId,
+      id: _stripId,
+      __v: _stripV,
+      userId: _stripUserId,
+      businessOwnerId: _stripBizId,
+      createdAt: _stripCreatedAt,
+      updatedAt: _stripUpdatedAt,
+      ownerBillId: _stripOwnerBillId,
+      billedInBillNo: _stripBilledInBillNo,
+      billedInBookNo: _stripBilledInBookNo,
+      dispatchedAt: _stripDispatchedAt,
+      completionApprovedAt: _stripCompletionApprovedAt,
+      pendingReviewSubmittedAt: _stripPendingReviewSubmittedAt,
+      rejectedDate: _stripRejectedDate,
+      embeddedWorkspaceName: _stripEmbeddedWs,
+      hasAdminVoiceNote: _stripHasAdminVoice,
+      hasPartyVoiceNote: _stripHasPartyVoice,
+      adminNotes: _stripAdminNotes,
+      ...cleanForm
+    } = form;
     const basePayload = {
       ...cleanForm,
       saveBusinessOwnerId: saveOwnerForPayload,
@@ -463,13 +617,14 @@ function LotForm({
       isRework: form.isRework,
       ...(form.suitType === '3-piece'
         ? {
-            dupattaDetails: finalDupattaDetails,
-            ownerBillingChoice: form.ownerBillingChoice,
-          }
+          dupattaDetails: finalDupattaDetails,
+          ownerBillingChoice: form.ownerBillingChoice,
+        }
         : {}),
       ...(syncMainLotPieces ? { syncMainLotPieces } : {}),
       ...(moveToBusinessOwnerId ? { moveToBusinessOwnerId } : {}),
       ...(_adminNoteMeta ? { _adminNoteMeta } : {}),
+      ...(_dupattaAdminNoteMeta ? { _dupattaAdminNoteMeta } : {}),
     };
 
     if (isNewLot && lotCreationMode !== 'single' && bulkLotNumbers && bulkLotNumbers.length > 0) {
@@ -903,14 +1058,14 @@ function LotForm({
       {/* Suit Type & Rework Controls + Transfer Workspace */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
         {(!initial || initial.suitComponent !== 'dupatta') && (
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
             {['2-piece', '3-piece', 'dupatta-only'].map(type => (
               <button
                 key={type}
                 type="button"
                 onClick={() => set('suitType', type)}
                 style={{
-                  flex: 1,
+                  flex: '1 1 88px',
                   padding: '8px 4px',
                   borderRadius: '8px',
                   border: form.suitType === type ? '2px solid var(--purple, #4f46e5)' : '1px solid var(--border, #e2e8f0)',
@@ -963,10 +1118,10 @@ function LotForm({
                   maxWidth: 220,
                   ...(moveToBusinessOwnerId
                     ? {
-                        borderColor: 'var(--warning, #f59e0b)',
-                        background: 'var(--warning-bg, #fffbeb)',
-                        color: 'var(--warning, #b45309)',
-                      }
+                      borderColor: 'var(--warning, #f59e0b)',
+                      background: 'var(--warning-bg, #fffbeb)',
+                      color: 'var(--warning, #b45309)',
+                    }
                     : {}),
                 }}
               >
@@ -1093,7 +1248,6 @@ function LotForm({
             value={form.description}
             onChange={(e) => set('description', e.target.value)}
             placeholder="e.g. Floral Print"
-            disabled={!isNewLot && initial?.suitComponent === 'dupatta' && initial?.linkedLotId}
           />
         </FormGroup>
         <FormGroup label="Fabric">
@@ -1258,7 +1412,7 @@ function LotForm({
 
       {/* Dupatta Details Section for 3-Piece */}
       {(!initial || initial.suitComponent !== 'dupatta') && (
-        <div 
+        <div
           style={{
             display: 'grid',
             gridTemplateRows: form.suitType === '3-piece' ? '1fr' : '0fr',
@@ -1280,218 +1434,197 @@ function LotForm({
                 transition: 'transform 0.4s cubic-bezier(0.4, 0, 0.2, 1)',
               }}
             >
-          <h4 style={{ margin: '0 0 16px 0', color: 'var(--text-secondary, #334155)', fontSize: 15, fontWeight: 700 }}>Dupatta Details</h4>
-          <div className="grid-2">
-            <FormGroup label="Dupatta Party">
-                <select
-                  className="form-select"
-                  value={form.dupattaDetails.partyId}
-                  onChange={(e) => {
-                    const selectedParty = parties.find(p => p.id === e.target.value);
-                    set('dupattaDetails', {
-                      ...form.dupattaDetails,
-                      partyId: e.target.value,
-                      partyName: selectedParty ? selectedParty.name : ''
-                    });
-                  }}
-                >
-                  <option value="">— Select Party —</option>
-                  {recentParties.length > 0 && (
-                    <optgroup label="Recent">
-                      {recentParties.map((p) => (
-                        <option key={`dupatta-recent-${p.id}`} value={p.id}>
+              <h4 style={{ margin: '0 0 16px 0', color: 'var(--text-secondary, #334155)', fontSize: 15, fontWeight: 700 }}>Dupatta Details</h4>
+              <div className="grid-2">
+                <FormGroup label="Dupatta Party">
+                  <select
+                    className="form-select"
+                    value={form.dupattaDetails.partyId}
+                    onChange={(e) => {
+                      const selectedParty = parties.find(p => p.id === e.target.value);
+                      set('dupattaDetails', {
+                        ...form.dupattaDetails,
+                        partyId: e.target.value,
+                        partyName: selectedParty ? selectedParty.name : ''
+                      });
+                    }}
+                  >
+                    <option value="">— Select Party —</option>
+                    {recentParties.length > 0 && (
+                      <optgroup label="Recent">
+                        {recentParties.map((p) => (
+                          <option key={`dupatta-recent-${p.id}`} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={recentParties.length > 0 ? 'All parties' : 'Parties'}>
+                      {(recentParties.length > 0 ? otherParties : parties).map((p) => (
+                        <option key={p.id} value={p.id}>
                           {p.name}
                         </option>
                       ))}
                     </optgroup>
-                  )}
-                  <optgroup label={recentParties.length > 0 ? 'All parties' : 'Parties'}>
-                    {(recentParties.length > 0 ? otherParties : parties).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
+                  </select>
+                </FormGroup>
+
+                <FormGroup label="Fabric">
+                  <select
+                    className="form-select"
+                    value={form.dupattaDetails.itemType || form.dupattaDetails.fabric || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      set('dupattaDetails', {
+                        ...form.dupattaDetails,
+                        itemType: val,
+                        fabric: val === '__custom' ? form.dupattaDetails.customFabric : val,
+                      });
+                    }}
+                  >
+                    <option value="">— Select Fabric —</option>
+                    {itemTypeOptions.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
                       </option>
                     ))}
-                  </optgroup>
-                </select>
-              </FormGroup>
-            
-            <FormGroup label="Fabric">
-              <select
-                className="form-select"
-                value={form.dupattaDetails.itemType || form.dupattaDetails.fabric || ''}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  set('dupattaDetails', {
-                    ...form.dupattaDetails,
-                    itemType: val,
-                    fabric: val === '__custom' ? form.dupattaDetails.customFabric : val,
-                  });
-                }}
-              >
-                <option value="">— Select Fabric —</option>
-                {itemTypeOptions.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-                <option value="__custom">+ New fabric...</option>
-              </select>
-              {form.dupattaDetails.itemType === '__custom' && (
-                <input
-                  className="form-input"
-                  style={{ marginTop: 6 }}
-                  value={form.dupattaDetails.customFabric}
-                  onChange={(e) => set('dupattaDetails', { ...form.dupattaDetails, customFabric: e.target.value })}
-                  placeholder="Enter new fabric"
-                />
-              )}
-            </FormGroup>
+                    <option value="__custom">+ New fabric...</option>
+                  </select>
+                  {form.dupattaDetails.itemType === '__custom' && (
+                    <input
+                      className="form-input"
+                      style={{ marginTop: 6 }}
+                      value={form.dupattaDetails.customFabric}
+                      onChange={(e) => set('dupattaDetails', { ...form.dupattaDetails, customFabric: e.target.value })}
+                      placeholder="Enter new fabric"
+                    />
+                  )}
+                </FormGroup>
 
-            <FormGroup label="Quantity / Pieces">
-              <input
-                className="form-input"
-                type="number"
-                min="0"
-                value={form.dupattaDetails.quantity !== '' ? form.dupattaDetails.quantity : form.pieces}
-                onChange={(e) => set('dupattaDetails', { ...form.dupattaDetails, quantity: e.target.value })}
-                placeholder="0"
+                <FormGroup label="Quantity / Pieces">
+                  <input
+                    className="form-input"
+                    type="number"
+                    min="0"
+                    value={form.dupattaDetails.quantity !== '' ? form.dupattaDetails.quantity : form.pieces}
+                    onChange={(e) => set('dupattaDetails', { ...form.dupattaDetails, quantity: e.target.value })}
+                    placeholder="0"
+                  />
+                </FormGroup>
+
+                {form.ownerBillingChoice === 'separate' && (
+                  <FormGroup label="Dupatta Owner Bill (Rs)">
+                    <input
+                      className="form-input"
+                      type="number"
+                      min="0"
+                      value={form.dupattaDetails.billAmount || ''}
+                      onChange={(e) => set('dupattaDetails', { ...form.dupattaDetails, billAmount: e.target.value })}
+                      placeholder="e.g. 5000"
+                    />
+                  </FormGroup>
+                )}
+              </div>
+
+              <LotNoteSection
+                noteState={dupattaNotes}
+                label="Dupatta Description"
+                pillLabel="Dupatta Voice"
+                partyTitle="Dupatta Party Note"
+                partyVoiceLabel="Dupatta Party Voice"
+                placeholder="Optional dupatta description or voice note (dupatta party can read)..."
+                lockedPlaceholder="Locked after dupatta approval — dupatta description & voice cannot be edited once approved"
+                lotId={initialLinkedDupattaId}
+                businessOwnerId={initial?.businessOwnerId || form.saveBusinessOwnerId || defaultNewLotOwnerId}
+                locked={isDupattaAdminNoteLocked}
+                containerStyle={{ marginTop: 12 }}
               />
-            </FormGroup>
 
-            {form.ownerBillingChoice === 'separate' && (
-              <FormGroup label="Dupatta Owner Bill (Rs)">
-                <input
-                  className="form-input"
-                  type="number"
-                  min="0"
-                  value={form.dupattaDetails.billAmount || ''}
-                  onChange={(e) => set('dupattaDetails', { ...form.dupattaDetails, billAmount: e.target.value })}
-                  placeholder="e.g. 5000"
-                />
-              </FormGroup>
-            )}
-          </div>
-
-          <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px dashed var(--border, #cbd5e1)' }}>
-            <h5 style={{ margin: '0 0 10px 0', fontSize: 13, color: 'var(--text-secondary, #475569)' }}>Owner Billing Preference</h5>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => set('ownerBillingChoice', 'separate')}
-                style={{
-                  flex: 1,
-                  padding: '8px',
-                  borderRadius: '6px',
-                  border: form.ownerBillingChoice === 'separate' ? '1px solid var(--success, #10b981)' : '1px solid var(--border, #e2e8f0)',
-                  background: form.ownerBillingChoice === 'separate' ? 'var(--success-bg, #ecfdf5)' : 'var(--card-bg, #ffffff)',
-                  color: form.ownerBillingChoice === 'separate' ? 'var(--success, #10b981)' : 'var(--text-muted, #64748b)',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  textAlign: 'left'
-                }}
-              >
-                <div style={{ marginBottom: 4 }}>Separate Bills</div>
-                <div style={{ fontSize: '10px', fontWeight: 400 }}>Main & Dupatta lots will each bill the owner their respective amounts.</div>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (form.ownerBillingChoice === 'combined') return;
-                  const dupattaBill = Number(form.dupattaDetails.billAmount) || 0;
-                  if (dupattaBill > 0) {
-                    const result = await Swal.fire({
-                      title: 'Combine Bills?',
-                      text: `Do you want to add the Dupatta bill (Rs ${dupattaBill}) to the Main lot bill? The Dupatta bill will be set to 0.`,
-                      icon: 'question',
-                      showCancelButton: true,
-                      confirmButtonText: 'Yes, Combine',
-                      cancelButtonText: 'Cancel'
-                    });
-                    if (result.isConfirmed) {
-                      setForm(f => ({
-                        ...f,
-                        ownerBillingChoice: 'combined',
-                        billAmount: (Number(f.billAmount) || 0) + dupattaBill,
-                        dupattaDetails: { ...f.dupattaDetails, billAmount: 0 }
-                      }));
-                    }
-                  } else {
-                    set('ownerBillingChoice', 'combined');
-                  }
-                }}
-                style={{
-                  flex: 1,
-                  padding: '8px',
-                  borderRadius: '6px',
-                  border: form.ownerBillingChoice === 'combined' ? '1px solid var(--warning, #f59e0b)' : '1px solid var(--border, #e2e8f0)',
-                  background: form.ownerBillingChoice === 'combined' ? 'var(--warning-bg, #fffbeb)' : 'var(--card-bg, #ffffff)',
-                  color: form.ownerBillingChoice === 'combined' ? 'var(--warning, #d97706)' : 'var(--text-muted, #64748b)',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  textAlign: 'left'
-                }}
-              >
-                <div style={{ marginBottom: 4 }}>Combined Bill</div>
-                <div style={{ fontSize: '10px', fontWeight: 400 }}>Main lot will combine both bills. Dupatta lot will show Rs 0 for owner.</div>
-              </button>
+              <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px dashed var(--border, #cbd5e1)' }}>
+                <h5 style={{ margin: '0 0 10px 0', fontSize: 13, color: 'var(--text-secondary, #475569)' }}>Owner Billing Preference</h5>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => set('ownerBillingChoice', 'separate')}
+                    style={{
+                      flex: '1 1 135px',
+                      padding: '8px',
+                      borderRadius: '6px',
+                      border: form.ownerBillingChoice === 'separate' ? '1px solid var(--success, #10b981)' : '1px solid var(--border, #e2e8f0)',
+                      background: form.ownerBillingChoice === 'separate' ? 'var(--success-bg, #ecfdf5)' : 'var(--card-bg, #ffffff)',
+                      color: form.ownerBillingChoice === 'separate' ? 'var(--success, #10b981)' : 'var(--text-muted, #64748b)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <div style={{ marginBottom: 4 }}>Separate Bills</div>
+                    <div style={{ fontSize: '10px', fontWeight: 400 }}>Main & Dupatta lots will each bill the owner their respective amounts.</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (form.ownerBillingChoice === 'combined') return;
+                      const dupattaBill = Number(form.dupattaDetails.billAmount) || 0;
+                      if (dupattaBill > 0) {
+                        const result = await Swal.fire({
+                          title: 'Combine Bills?',
+                          text: `Do you want to add the Dupatta bill (Rs ${dupattaBill}) to the Main lot bill? The Dupatta bill will be set to 0.`,
+                          icon: 'question',
+                          showCancelButton: true,
+                          confirmButtonText: 'Yes, Combine',
+                          cancelButtonText: 'Cancel'
+                        });
+                        if (result.isConfirmed) {
+                          setForm(f => ({
+                            ...f,
+                            ownerBillingChoice: 'combined',
+                            billAmount: (Number(f.billAmount) || 0) + dupattaBill,
+                            dupattaDetails: { ...f.dupattaDetails, billAmount: 0 }
+                          }));
+                        }
+                      } else {
+                        set('ownerBillingChoice', 'combined');
+                      }
+                    }}
+                    style={{
+                      flex: '1 1 135px',
+                      padding: '8px',
+                      borderRadius: '6px',
+                      border: form.ownerBillingChoice === 'combined' ? '1px solid var(--warning, #f59e0b)' : '1px solid var(--border, #e2e8f0)',
+                      background: form.ownerBillingChoice === 'combined' ? 'var(--warning-bg, #fffbeb)' : 'var(--card-bg, #ffffff)',
+                      color: form.ownerBillingChoice === 'combined' ? 'var(--warning, #d97706)' : 'var(--text-muted, #64748b)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <div style={{ marginBottom: 4 }}>Combined Bill</div>
+                    <div style={{ fontSize: '10px', fontWeight: 400 }}>Main lot will combine both bills. Dupatta lot will show Rs 0 for owner.</div>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-        </div>
         </div>
       )}
 
       {/* Admin Written & Voice Notes (inline composer; locked after approval) + Party Note Preview */}
-      <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px dashed var(--border, #cbd5e1)' }}>
-        <NoteWithVoiceField
-          label="Admin Note"
-          roleTone="admin"
-          pillLabel="Admin Voice"
-          lotId={initial?.id || initial?._id}
-          businessOwnerId={initial?.businessOwnerId || defaultNewLotOwnerId}
-          isParty={false}
-          textValue={adminNotes}
-          onTextChange={(val) => {
-            setAdminNotes(val);
-            adminNotesDirtyRef.current = true;
-          }}
-          voiceValue={adminVoiceNote}
-          hasVoiceNote={
-            adminVoiceDirty
-              ? Boolean(adminVoiceNote)
-              : Boolean(initialPartyEdit?.hasAdminVoiceNote || adminVoiceNote)
-          }
-          duration={adminVoiceNoteDuration}
-          locked={isAdminNoteLocked}
-          placeholder={
-            isAdminNoteLocked
-              ? 'Locked after lot approval — admin note cannot be edited once approved'
-              : 'Optional admin written or voice note (party user can read)...'
-          }
-          onVoiceChange={(audio, dur) => {
-            setAdminVoiceNote(audio);
-            setAdminVoiceNoteDuration(dur);
-            adminVoiceDirtyRef.current = true;
-            setAdminVoiceDirty(true);
-          }}
-          onBusyChange={setAdminVoiceBusy}
-        />
-
-        <NoteReadOnlyBox
-          title="Party Note"
-          text={initialPartyEdit?.notes || ''}
-          lotId={initial?.id || initial?._id}
-          voiceSrc={partyVoiceNote}
-          hasVoiceNote={Boolean(initialPartyEdit?.hasPartyVoiceNote || partyVoiceNote)}
-          duration={partyVoiceNoteDuration}
-          voiceLabel="Party Voice"
-          roleTone="party"
-          businessOwnerId={initial?.businessOwnerId}
-          isParty={false}
-        />
-      </div>
+      <LotNoteSection
+        noteState={mainNotes}
+        label="Admin Note"
+        pillLabel="Admin Voice"
+        partyTitle="Party Note"
+        partyVoiceLabel="Party Voice"
+        placeholder="Optional admin written or voice note (party user can read)..."
+        lockedPlaceholder="Locked after lot approval — admin note cannot be edited once approved"
+        lotId={initial?.id || initial?._id}
+        businessOwnerId={initial?.businessOwnerId || form.saveBusinessOwnerId || defaultNewLotOwnerId}
+        locked={isAdminNoteLocked}
+        containerStyle={{ marginTop: 18, paddingTop: 14, borderTop: '1px dashed var(--border, #cbd5e1)' }}
+      />
 
       <div
         className="modal-footer"
@@ -1508,14 +1641,19 @@ function LotForm({
         <button
           type="submit"
           className="btn btn-primary"
-          disabled={saving || adminVoiceBusy}
+          disabled={
+            saving ||
+            mainNotes.adminVoiceBusy ||
+            (form.suitType === '3-piece' && (!initial || initial.suitComponent !== 'dupatta') && dupattaNotes.adminVoiceBusy)
+          }
           style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
         >
           {saving ? (
             <>
               <Loader /> Saving...
             </>
-          ) : adminVoiceBusy ? (
+          ) : mainNotes.adminVoiceBusy ||
+            (form.suitType === '3-piece' && (!initial || initial.suitComponent !== 'dupatta') && dupattaNotes.adminVoiceBusy) ? (
             'Finish voice note first…'
           ) : (
             saveButtonLabel

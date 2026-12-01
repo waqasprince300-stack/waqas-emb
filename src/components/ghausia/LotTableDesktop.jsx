@@ -140,14 +140,16 @@ export default function LotTableDesktop({
                       const pe = partyEdits[l.id] || {};
                       const hasPv = Boolean(pe.hasPartyVoiceNote || pe.partyVoiceNote);
                       const hasAv = Boolean(pe.hasAdminVoiceNote || pe.adminVoiceNote);
+                      const descText = String(l.description || '').trim();
                       const adminNoteText = String(pe.adminNotes || '').trim();
+                      const showDistinctAdminNote = Boolean(adminNoteText && adminNoteText !== descText);
                       const partyNoteText = String(pe.notes || '').trim();
                       return (
                         <>
                           <div className="table-cell-clamp-2" title={l.description || adminNoteText || ''}>
                             <HighlightText text={l.description} query={search} />
                           </div>
-                          {adminNoteText && (
+                          {showDistinctAdminNote && (
                             <div
                               className="table-cell-clamp-2"
                               title={adminNoteText}

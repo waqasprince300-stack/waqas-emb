@@ -93,42 +93,51 @@ export default function PLMobileCards({
                     <div>Allot Date: {getPartyAllotDate(l) ? formatDisplayDate(getPartyAllotDate(l)) : '\u2014'}</div>
                     <div>Complete Date: {displayComplete ? formatDisplayDate(displayComplete) : '\u2014'}</div>
                     {l.description && <div>Note: {l.description}</div>}
-                    {(pe.notes || pe.adminNotes || pe.hasPartyVoiceNote || pe.partyVoiceNote || pe.hasAdminVoiceNote || pe.adminVoiceNote) && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
-                        <NoteReadOnlyBox
-                          compact
-                          title="Party"
-                          text={pe.notes || ''}
-                          lotId={l.id}
-                          voiceSrc={pe.partyVoiceNote || ''}
-                          hasVoiceNote={Boolean(pe.hasPartyVoiceNote || pe.partyVoiceNote)}
-                          duration={pe.partyVoiceNoteDuration || 0}
-                          voiceLabel="Party Voice"
-                          roleTone="party"
-                          businessOwnerId={normalizedBusinessOwnerId(l.businessOwnerId)}
-                          isParty={isParty}
-                          locked={
-                            isParty &&
-                            ['completed', 'received back'].includes(
-                              String(l.status || '').toLowerCase().trim()
-                            )
-                          }
-                        />
-                        <NoteReadOnlyBox
-                          compact
-                          title="Admin"
-                          text={pe.adminNotes || ''}
-                          lotId={l.id}
-                          voiceSrc={pe.adminVoiceNote || ''}
-                          hasVoiceNote={Boolean(pe.hasAdminVoiceNote || pe.adminVoiceNote)}
-                          duration={pe.adminVoiceNoteDuration || 0}
-                          voiceLabel="Admin Voice"
-                          roleTone="admin"
-                          businessOwnerId={normalizedBusinessOwnerId(l.businessOwnerId)}
-                          isParty={isParty}
-                        />
-                      </div>
-                    )}
+                    {(() => {
+                      const plAdminText =
+                        String(pe.adminNotes || '').trim() === String(l.description || '').trim()
+                          ? ''
+                          : pe.adminNotes || '';
+                      if (!(pe.notes || plAdminText || pe.hasPartyVoiceNote || pe.partyVoiceNote || pe.hasAdminVoiceNote || pe.adminVoiceNote)) {
+                        return null;
+                      }
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
+                          <NoteReadOnlyBox
+                            compact
+                            title="Party"
+                            text={pe.notes || ''}
+                            lotId={l.id}
+                            voiceSrc={pe.partyVoiceNote || ''}
+                            hasVoiceNote={Boolean(pe.hasPartyVoiceNote || pe.partyVoiceNote)}
+                            duration={pe.partyVoiceNoteDuration || 0}
+                            voiceLabel="Party Voice"
+                            roleTone="party"
+                            businessOwnerId={normalizedBusinessOwnerId(l.businessOwnerId)}
+                            isParty={isParty}
+                            locked={
+                              isParty &&
+                              ['completed', 'received back'].includes(
+                                String(l.status || '').toLowerCase().trim()
+                              )
+                            }
+                          />
+                          <NoteReadOnlyBox
+                            compact
+                            title="Admin"
+                            text={plAdminText}
+                            lotId={l.id}
+                            voiceSrc={pe.adminVoiceNote || ''}
+                            hasVoiceNote={Boolean(pe.hasAdminVoiceNote || pe.adminVoiceNote)}
+                            duration={pe.adminVoiceNoteDuration || 0}
+                            voiceLabel="Admin Voice"
+                            roleTone="admin"
+                            businessOwnerId={normalizedBusinessOwnerId(l.businessOwnerId)}
+                            isParty={isParty}
+                          />
+                        </div>
+                      );
+                    })()}
                     {l.rejectionNote && displayStatus === 'Rejected' && (
                       <div style={{ color: 'var(--danger, #dc2626)', fontWeight: 600 }}>
                         Rejected: {l.rejectionNote}

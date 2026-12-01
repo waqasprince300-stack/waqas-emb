@@ -469,6 +469,11 @@ export default function GhausiaCollection() {
     [parties]
   );
 
+  const isLotCompletedOrBilled = useCallback(
+    (l) => String(l?.status || '').trim().toLowerCase() === 'completed',
+    []
+  );
+
   // ─── Filtered & Paginated Lots ───
   const filtered = useMemo(() => {
     const list = effectiveCollectionLots.filter((l) => {
@@ -486,7 +491,7 @@ export default function GhausiaCollection() {
         )
       )
         return false;
-      const isCompleted = l.status === 'completed' || Boolean(l.ownerBillId) || Boolean(l.billedInBillNo);
+      const isCompleted = isLotCompletedOrBilled(l);
       if (lotTableTab === 'completed') return isCompleted;
       if (isCompleted) return false;
       return statusFilter === 'All' || l.status === statusFilter;
@@ -505,6 +510,7 @@ export default function GhausiaCollection() {
     stuckLotIdsFilter,
     lotTableTab,
     highlightedBillableLotId,
+    isLotCompletedOrBilled,
   ]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -536,9 +542,6 @@ export default function GhausiaCollection() {
     [effectiveCollectionLots, componentFilter, partyFilter, dateRange, customRange]
   );
 
-  const isLotCompletedOrBilled = (l) =>
-    l.status === 'completed' || Boolean(l.ownerBillId) || Boolean(l.billedInBillNo);
-
   const completedLotsCount = useMemo(
     () => {
       let lots = visibleLots;
@@ -550,7 +553,7 @@ export default function GhausiaCollection() {
       }
       return lots.filter(isLotCompletedOrBilled).length;
     },
-    [visibleLots, highlightedBillableLotId, stuckLotIdsFilter]
+    [visibleLots, highlightedBillableLotId, stuckLotIdsFilter, isLotCompletedOrBilled]
   );
   const otherLotsCount = useMemo(() => {
     let lots = visibleLots;
@@ -561,7 +564,7 @@ export default function GhausiaCollection() {
       lots = lots.filter(l => stuckLotIdsFilter.includes(String(l.id)));
     }
     return lots.filter((l) => !isLotCompletedOrBilled(l)).length;
-  }, [visibleLots, highlightedBillableLotId, stuckLotIdsFilter]);
+  }, [visibleLots, highlightedBillableLotId, stuckLotIdsFilter, isLotCompletedOrBilled]);
   const othersTabStatusLabel =
     statusFilter === 'All'
       ? 'Others'
@@ -579,7 +582,7 @@ export default function GhausiaCollection() {
     }
     if (statusFilter === 'All') return otherLotsCount;
     return lots.filter((l) => !isLotCompletedOrBilled(l) && l.status === statusFilter).length;
-  }, [visibleLots, statusFilter, otherLotsCount, highlightedBillableLotId, stuckLotIdsFilter]);
+  }, [visibleLots, statusFilter, otherLotsCount, highlightedBillableLotId, stuckLotIdsFilter, isLotCompletedOrBilled]);
   const othersTabHint =
     statusFilter === 'All'
       ? 'Pending, dispatched, and received back (not completed)'
@@ -599,7 +602,7 @@ export default function GhausiaCollection() {
       lots = lots.filter(l => l.status === statusFilter);
     }
     return lots.filter(l => matchLotSearch(l, debouncedSearch, searchField, partyMap)).length;
-  }, [visibleLots, highlightedBillableLotId, stuckLotIdsFilter, statusFilter, debouncedSearch, searchField, partyMap, othersTabCount]);
+  }, [visibleLots, highlightedBillableLotId, stuckLotIdsFilter, statusFilter, debouncedSearch, searchField, partyMap, othersTabCount, isLotCompletedOrBilled]);
 
   const searchCompletedCount = useMemo(() => {
     if (!debouncedSearch.trim()) return completedLotsCount;
@@ -611,7 +614,7 @@ export default function GhausiaCollection() {
       lots = lots.filter(l => stuckLotIdsFilter.includes(String(l.id)));
     }
     return lots.filter(l => matchLotSearch(l, debouncedSearch, searchField, partyMap)).length;
-  }, [visibleLots, highlightedBillableLotId, stuckLotIdsFilter, debouncedSearch, searchField, partyMap, completedLotsCount]);
+  }, [visibleLots, highlightedBillableLotId, stuckLotIdsFilter, debouncedSearch, searchField, partyMap, completedLotsCount, isLotCompletedOrBilled]);
 
   const displayOthersTabCount = debouncedSearch.trim() ? searchOthersCount : othersTabCount;
   const displayCompletedLotsCount = debouncedSearch.trim() ? searchCompletedCount : completedLotsCount;
@@ -628,11 +631,11 @@ export default function GhausiaCollection() {
     return effectiveCollectionLots.filter(l => {
       if (componentFilter === 'dupatta' && l.suitComponent !== 'dupatta') return false;
       if (componentFilter === 'main' && l.suitComponent === 'dupatta') return false;
-      if (lotTableTab === 'completed' && l.status !== 'completed') return false;
-      if (lotTableTab === 'others' && l.status === 'completed') return false;
+      if (lotTableTab === 'completed' && !isLotCompletedOrBilled(l)) return false;
+      if (lotTableTab === 'others' && isLotCompletedOrBilled(l)) return false;
       return matchLotSearch(l, debouncedSearch, searchField, partyMap);
     }).length;
-  }, [highlightedBillableLotId, debouncedSearch, searchField, partyMap, effectiveCollectionLots, lotTableTab, componentFilter]);
+  }, [highlightedBillableLotId, debouncedSearch, searchField, partyMap, effectiveCollectionLots, lotTableTab, componentFilter, isLotCompletedOrBilled]);
 
   // Check if search query matches lots in the other tab
   const otherTabMatchCount = useMemo(() => {
@@ -641,12 +644,12 @@ export default function GhausiaCollection() {
     return effectiveCollectionLots.filter(l => {
       if (componentFilter === 'dupatta' && l.suitComponent !== 'dupatta') return false;
       if (componentFilter === 'main' && l.suitComponent === 'dupatta') return false;
-      const isCompleted = l.status === 'completed' || Boolean(l.ownerBillId) || Boolean(l.billedInBillNo);
+      const isCompleted = isLotCompletedOrBilled(l);
       if (targetStatus === 'completed' && !isCompleted) return false;
       if (targetStatus === 'others' && isCompleted) return false;
       return matchLotSearch(l, debouncedSearch, searchField, partyMap);
     }).length;
-  }, [debouncedSearch, searchField, partyMap, effectiveCollectionLots, lotTableTab, componentFilter]);
+  }, [debouncedSearch, searchField, partyMap, effectiveCollectionLots, lotTableTab, componentFilter, isLotCompletedOrBilled]);
 
   // Filter clear callbacks
   const handleClearSearch = useCallback(() => {
@@ -995,11 +998,7 @@ export default function GhausiaCollection() {
     () =>
       effectiveCollectionLots
         .filter((l) => {
-          const isBilled =
-            l.status === 'completed' ||
-            Boolean(l.ownerBillId) ||
-            Boolean(l.billedInBillNo);
-          if (!isBilled) return false;
+          if (!isLotCompletedOrBilled(l)) return false;
           if (viewAllWorkspaces) return true;
           const matchesBiz = !activeBillOwnerId
             ? true
@@ -1009,7 +1008,7 @@ export default function GhausiaCollection() {
           return matchesBiz;
         })
         .reduce((s, l) => s + Number(getBusinessBillAmount(l) || 0), 0),
-    [effectiveCollectionLots, activeBillOwnerId, viewAllWorkspaces, isPrimaryWorkspace]
+    [effectiveCollectionLots, activeBillOwnerId, viewAllWorkspaces, isPrimaryWorkspace, isLotCompletedOrBilled]
   );
   const ownerReceivedNet = ownerIn - ownerPaidToOwner - billableSettledTotal;
   const ownerReceivedIsPending = ownerReceivedNet < 0;
@@ -1166,14 +1165,21 @@ export default function GhausiaCollection() {
   // ─── Lot CRUD handlers ───
   const openEdit = (lot) => {
     let editPayload = lot;
-    if (lot.suitType === '3-piece' && lot.suitComponent === 'main' && lot.linkedLotId) {
-      const linkedDupatta = effectiveCollectionLots.find((l) => l.id === lot.linkedLotId || l._id === lot.linkedLotId);
+    if (
+      lot.suitType === '3-piece' &&
+      (!lot.suitComponent || lot.suitComponent === 'main') &&
+      lot.linkedLotId
+    ) {
+      const linkedDupatta = effectiveCollectionLots.find(
+        (l) => String(l.id || l._id) === String(lot.linkedLotId)
+      );
       if (linkedDupatta) {
         editPayload = {
           ...lot,
           dupattaDetails: {
             partyId: linkedDupatta.partyId || '',
             partyName: linkedDupatta.partyName || '',
+            description: linkedDupatta.description || '',
             fabric: linkedDupatta.fabric || '',
             itemType: linkedDupatta.itemType || linkedDupatta.fabric || '',
             customFabric: linkedDupatta.customFabric || '',
@@ -1209,9 +1215,18 @@ export default function GhausiaCollection() {
 
 
 
+  const findSavedDupattaId = (saveResult, fallbackId = null) => {
+    if (Array.isArray(saveResult)) {
+      const dup = saveResult.find((item) => item?.suitComponent === 'dupatta') || saveResult[1];
+      if (dup?.id || dup?._id) return String(dup.id || dup._id);
+    }
+    return fallbackId ? String(fallbackId) : null;
+  };
+
   const handleSave = async (form) => {
-    const { _adminNoteMeta, ...formWithoutMeta } = form;
+    const { _adminNoteMeta, _dupattaAdminNoteMeta, ...formWithoutMeta } = form;
     const adminNoteMeta = _adminNoteMeta || null;
+    const dupattaAdminNoteMeta = _dupattaAdminNoteMeta || null;
     if (formWithoutMeta.status === 'dispatched' && !formWithoutMeta.partyId) {
       Swal.fire({ icon: 'warning', title: 'Select a Party', text: 'You must select a party before dispatching this lot.' });
       return;
@@ -1276,9 +1291,15 @@ export default function GhausiaCollection() {
             const createdBulkLot = Array.isArray(createdBulkResult)
               ? createdBulkResult[0]
               : createdBulkResult;
-            if (adminNoteMeta && createdBulkLot?.id) {
+            const createdBulkDupattaId = findSavedDupattaId(createdBulkResult);
+            if ((adminNoteMeta && createdBulkLot?.id) || (dupattaAdminNoteMeta && createdBulkDupattaId)) {
               try {
-                await updatePartyEdit(createdBulkLot.id, adminNoteMeta, { businessOwnerId: targetBiz });
+                if (adminNoteMeta && createdBulkLot?.id) {
+                  await updatePartyEdit(createdBulkLot.id, adminNoteMeta, { businessOwnerId: targetBiz });
+                }
+                if (dupattaAdminNoteMeta && createdBulkDupattaId) {
+                  await updatePartyEdit(createdBulkDupattaId, dupattaAdminNoteMeta, { businessOwnerId: targetBiz });
+                }
               } catch (noteErr) {
                 noteFailedCount += 1;
                 console.warn('Failed to save admin note/voice note for bulk lot', noteErr);
@@ -1384,7 +1405,7 @@ export default function GhausiaCollection() {
           await updatePartyEdit(prev.id, adminNoteMeta, { businessOwnerId: targetBiz });
           adminNoteSavedPreApproval = true;
         }
-        await updateLot(prev.id, lotPayloadForApi, { businessOwnerId: targetBiz });
+        const updatedRes = await updateLot(prev.id, lotPayloadForApi, { businessOwnerId: targetBiz });
 
         // Auto-sync lot number and design number to the linked lot
         if (prev.linkedLotId && (saveForm.lotNumber !== prev.lotNumber || saveForm.designNo !== prev.designNo)) {
@@ -1428,6 +1449,13 @@ export default function GhausiaCollection() {
             { businessOwnerId: postMoveBiz }
           );
         }
+        const savedDupattaId = findSavedDupattaId(
+          updatedRes,
+          prev.suitComponent !== 'dupatta' ? prev.linkedLotId : null
+        );
+        if (dupattaAdminNoteMeta && savedDupattaId) {
+          await updatePartyEdit(savedDupattaId, dupattaAdminNoteMeta, { businessOwnerId: postMoveBiz });
+        }
         if (recordOwnerPaymentAfterSave) {
           try {
             await recordOwnerReceivedForCompletedLot(
@@ -1446,6 +1474,7 @@ export default function GhausiaCollection() {
       } else {
         const createdRes = await addLot(lotPayloadForApi, { businessOwnerId: targetBiz });
         const createdMain = Array.isArray(createdRes) ? createdRes[0] : createdRes;
+        const createdDupattaId = findSavedDupattaId(createdRes);
         if ((saveForm.status === 'completed' || adminNoteMeta) && createdMain?.id) {
           await updatePartyEdit(
             createdMain.id,
@@ -1457,6 +1486,9 @@ export default function GhausiaCollection() {
             },
             { businessOwnerId: targetBiz }
           );
+        }
+        if (dupattaAdminNoteMeta && createdDupattaId) {
+          await updatePartyEdit(createdDupattaId, dupattaAdminNoteMeta, { businessOwnerId: targetBiz });
         }
         if (recordOwnerPaymentAfterSave) {
           try {
@@ -2212,37 +2244,49 @@ export default function GhausiaCollection() {
       />
 
       {/* Lot Form Modal */}
-      {modal === 'form' && (
-        <Modal
-          title={editing ? (editing.suitComponent === 'dupatta' ? 'Edit Lot (Dupatta)' : 'Edit Lot') : 'Add New Lot'}
-          onClose={() => {
-            if (!lotSaving) {
-              setModal(null);
-              setEditing(null);
-            }
-          }}
-        >
-          <LotForm
-            key={editing?.id || 'new'}
-            initial={editing}
-            initialPartyEdit={editing ? partyEdits[editing.id] || null : null}
-            onSave={handleSave}
+      {modal === 'form' && (() => {
+        const editingLinkedDupatta =
+          editing && editing.suitComponent !== 'dupatta' && editing.linkedLotId
+            ? effectiveCollectionLots.find((l) => String(l.id || l._id) === String(editing.linkedLotId)) || null
+            : null;
+        const editingLinkedDupattaId =
+          editingLinkedDupatta?.id || editingLinkedDupatta?._id || editing?.linkedLotId;
+        return (
+          <Modal
+            title={editing ? (editing.suitComponent === 'dupatta' ? 'Edit Lot (Dupatta)' : 'Edit Lot') : 'Add New Lot'}
             onClose={() => {
               if (!lotSaving) {
                 setModal(null);
                 setEditing(null);
               }
             }}
-            onSeparateBill={handleSeparateDupattaBill}
-            parties={parties}
-            saving={lotSaving}
-            pickWorkspaceForNewLot={viewAllWorkspaces && !editing}
-            workspaceOwnerOptions={businessOwners}
-            defaultNewLotOwnerId={activeBusinessOwnerId}
-            onJumpToLinkedLot={openLinkedLot}
-          />
-        </Modal>
-      )}
+          >
+            <LotForm
+              key={editing?.id || 'new'}
+              initial={editing}
+              initialPartyEdit={editing ? partyEdits[editing.id] || null : null}
+              initialDupattaPartyEdit={
+                editingLinkedDupattaId ? partyEdits[String(editingLinkedDupattaId)] || null : null
+              }
+              linkedDupattaStatus={editingLinkedDupatta?.status || ''}
+              onSave={handleSave}
+              onClose={() => {
+                if (!lotSaving) {
+                  setModal(null);
+                  setEditing(null);
+                }
+              }}
+              onSeparateBill={handleSeparateDupattaBill}
+              parties={parties}
+              saving={lotSaving}
+              pickWorkspaceForNewLot={viewAllWorkspaces && !editing}
+              workspaceOwnerOptions={businessOwners}
+              defaultNewLotOwnerId={activeBusinessOwnerId}
+              onJumpToLinkedLot={openLinkedLot}
+            />
+          </Modal>
+        );
+      })()}
 
       {/* Complete Bill Modal */}
       <CompleteBillModal
