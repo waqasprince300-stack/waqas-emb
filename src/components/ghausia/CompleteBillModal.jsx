@@ -107,6 +107,11 @@ export default function CompleteBillModal({
               Aap k paas Owner ka advance (Received) cash khatam hai — yeh lot complete karne k baad Owner ka khata minus mein (<strong>Pending udhaar</strong>) chala jayega jab tak k aap naya cash receive nahi karte.
             </span>
           )}
+          <span
+            style={{ display: 'block', marginTop: 8, fontSize: 11.5, color: 'var(--text-muted)' }}
+          >
+            💡 Agar is lot ki physical Bill Book parchi banana chahte hain to is ke bajaye <strong>Bill Banayein</strong> button istemal karein.
+          </span>
         </p>
       ) : completeBillModal.totalBill > 0 ? (
         <p

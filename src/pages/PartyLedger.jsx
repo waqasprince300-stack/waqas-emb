@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 /* eslint-disable react-hooks/exhaustive-deps */
 import { useSearchParams } from 'react-router-dom';
 import Swal from 'sweetalert2';
@@ -186,16 +186,9 @@ export default function PartyLedger() {
     patchLotImages,
     patchLotReceipt,
     patchLotVoiceNotes,
-    markNotificationsReadByContext,
   } = useApp();
 
   const { isAdmin, isParty, user } = useAuth();
-
-  useEffect(() => {
-    if (isParty && markNotificationsReadByContext) {
-      markNotificationsReadByContext({ category: 'party_ledger' });
-    }
-  }, [isParty, markNotificationsReadByContext]);
 
   /** Admin: merged lots/edits/payments across all workspaces; party login: scoped cross-collection rows */
   const ledgerLots = isParty ? partyCrossLots : reportingLots;
@@ -276,12 +269,17 @@ export default function PartyLedger() {
 
   const showWorkspaceColForLot = (l) => {
     if (isParty) {
-      if (currentPartyObj?.workspaceAlias && currentPartyObj.workspaceAlias.trim()) {
-        return true;
-      }
+      if (!currentPartyObj) return false;
       const ov = getWorkspaceOverrideForLot(l);
-      if (ov && ov.showWorkspace && ov.alias && ov.alias.trim()) return true;
-      if (currentPartyObj?.showWorkspace === false) return false;
+      if (ov) {
+        if (ov.showWorkspace && ov.alias && ov.alias.trim()) return true;
+        if (ov.showWorkspace === false) {
+          return Boolean(currentPartyObj.workspaceAlias && currentPartyObj.workspaceAlias.trim());
+        }
+      }
+      if (currentPartyObj.showWorkspace === false) {
+        return Boolean(currentPartyObj.workspaceAlias && currentPartyObj.workspaceAlias.trim());
+      }
       return true;
     }
     return isAdmin && (workspaceFilter === 'All' || businessOwners.length > 1);
@@ -295,7 +293,7 @@ export default function PartyLedger() {
         return currentPartyObj.workspaceAlias.trim();
       }
     }
-    return workspaceDisplayTitleForLot(l, businessOwners, { shortIdFallback: true, partyObj: currentPartyObj });
+    return workspaceDisplayTitleForLot(l, businessOwners, { shortIdFallback: !isParty, partyObj: currentPartyObj });
   };
 
   const getPartyAllotDate = (l) => {
@@ -372,36 +370,72 @@ export default function PartyLedger() {
     return ymd || null;
   };
 
-  const getDisplayStatus = (l) => {
-    const ls = String(l.status || '')
-      .trim()
-      .toLowerCase();
-    if (ls === 'pending approval') return 'Pending review';
-    if (ls === 'rejected') return 'Rejected';
-    // Authoritative approved/completed status always wins over any stale PartyEdit.overrideStatus.
-    if (['completed', 'complete', 'received back', 'billable'].includes(ls)) {
-      return 'Completed';
+  const partyNameById = useMemo(() => {
+    const map = new Map();
+    for (const p of parties) {
+      const pid = String(p?.id ?? p?._id ?? '').trim();
+      if (pid && !map.has(pid)) map.set(pid, p.name);
     }
-    const pe = ledgerPartyEdits[l.id] || {};
-    const ov = String(pe.overrideStatus || '').trim().toLowerCase();
-    if (['completed', 'complete', 'received back', 'billable'].includes(ov)) {
-      return 'Completed';
+    return map;
+  }, [parties]);
+
+  const getPartyNameLocal = useCallback(
+    (partyId, fallback) => {
+      const pid = String(partyId ?? '').trim();
+      return (pid && partyNameById.get(pid)) || fallback || '-';
+    },
+    [partyNameById]
+  );
+
+  const computeDisplayStatus = useCallback(
+    (l) => {
+      const ls = String(l.status || '')
+        .trim()
+        .toLowerCase();
+      if (ls === 'pending approval') return 'Pending review';
+      if (ls === 'rejected') return 'Rejected';
+      // Authoritative approved/completed status always wins over any stale PartyEdit.overrideStatus.
+      if (['completed', 'complete', 'received back', 'billable'].includes(ls)) {
+        return 'Completed';
+      }
+      const pe = ledgerPartyEdits[l.id] || {};
+      const ov = String(pe.overrideStatus || '').trim().toLowerCase();
+      if (['completed', 'complete', 'received back', 'billable'].includes(ov)) {
+        return 'Completed';
+      }
+      if (ov === 'pending review' || ov === 'pending approval') return 'Pending review';
+      if (ov === 'rejected') return 'Rejected';
+      if (ov === 'pending') return 'Pending';
+      if (ov === 'in progress' || ov === 'dispatched') return 'In Progress';
+
+      // Otherwise derive from lot status, passing party name to check if known
+      const partyNameDisplay = getPartyNameLocal(l.partyId, l.partyName);
+      return toLedgerStatus(
+        l.status,
+        partyNameDisplay !== '-' ? partyNameDisplay : ''
+      );
+    },
+    [ledgerPartyEdits, getPartyNameLocal]
+  );
+
+  const displayStatusByLotId = useMemo(() => {
+    const map = new Map();
+    for (const l of assignedLots) {
+      if (l?.id != null) map.set(String(l.id), computeDisplayStatus(l));
     }
-    if (ov === 'pending review' || ov === 'pending approval') return 'Pending review';
-    if (ov === 'rejected') return 'Rejected';
-    if (ov === 'pending') return 'Pending';
-    if (ov === 'in progress' || ov === 'dispatched') return 'In Progress';
+    return map;
+  }, [assignedLots, computeDisplayStatus]);
 
-    // Otherwise derive from lot status, passing party name to check if known
-    const partyNameDisplay = getPartyNameLocal(l.partyId, l.partyName);
-    return toLedgerStatus(
-      l.status,
-      partyNameDisplay !== '-' ? partyNameDisplay : ''
-    );
-  };
-
-  const getPartyNameLocal = (partyId, fallback) =>
-    parties.find((p) => samePartyId(p.id, partyId))?.name || fallback || '-';
+  const getDisplayStatus = useCallback(
+    (l) => {
+      if (l?.id != null) {
+        const cached = displayStatusByLotId.get(String(l.id));
+        if (cached) return cached;
+      }
+      return computeDisplayStatus(l);
+    },
+    [displayStatusByLotId, computeDisplayStatus]
+  );
 
   /** Completed lots use agreed party amount when set, falling back to lot bill for admin reconciliation (matches Parties page). */
   const getLedgerAmountForTotals = (l) => {
@@ -520,7 +554,16 @@ export default function PartyLedger() {
   );
 
   const showPartyNameCol = !isParty;
-  const showWorkspaceCol = (isAdmin && workspaceFilter === 'All') || isParty;
+  const showWorkspaceCol = isParty
+    ? Boolean(
+        currentPartyObj &&
+          (currentPartyObj.showWorkspace !== false ||
+            (currentPartyObj.workspaceAlias && currentPartyObj.workspaceAlias.trim()) ||
+            (currentPartyObj.workspaceOverrides || []).some(
+              (o) => o.showWorkspace && o.alias && o.alias.trim()
+            ))
+      )
+    : isAdmin && (workspaceFilter === 'All' || businessOwners.length > 1);
   const ledgerTableColSpan = 13 + (showPartyNameCol ? 1 : 0) + (showWorkspaceCol ? 1 : 0);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -734,7 +777,7 @@ export default function PartyLedger() {
         tasks.push(
           updateLot(
             lot.id,
-            { billAmount: newOwnerBill, totalAmount: newOwnerBill },
+            { billAmount: newOwnerBill, totalAmount: newOwnerBill, allowRevisionAmountUpdate: true },
             lotWorkspaceOpts(lot)
           )
         );
@@ -1342,6 +1385,25 @@ export default function PartyLedger() {
       const partyBillAmountPatch = shouldWritePartyBillAmount
         ? { partyBillAmount: nextLedgerAmount }
         : {};
+      const partyReassignExplicitEditPatch = () => {
+        const out = {};
+        if (hasBillAmountInput && nextLedgerAmount !== previousLedgerAmount) {
+          out.partyBillAmount = nextLedgerAmount;
+        }
+        if (editForm.receiptDirty) {
+          out.receipt = receiptToSave;
+        }
+        if (!isPartyApprovedLocked) {
+          if (editForm.notes !== (prevPeStd.notes || '') && String(editForm.notes || '').trim() !== '') {
+            out.notes = editForm.notes;
+          }
+          if (editForm.partyVoiceDirty) {
+            out.partyVoiceNote = editForm.partyVoiceNote || '';
+            out.partyVoiceNoteDuration = Number(editForm.partyVoiceNoteDuration || 0);
+          }
+        }
+        return out;
+      };
       const completedAmountChanged =
         getDisplayStatus(lot) === 'Completed' &&
         shouldWritePartyBillAmount &&
@@ -1416,19 +1478,38 @@ export default function PartyLedger() {
             },
             lotWorkspaceOpts(lot)
           );
+        } else {
+          await updatePartyEdit(
+            editingId,
+            {
+              completeDate: editForm.completeDate || toLocalYmd(),
+              overrideStatus: 'Completed',
+              ...partyReassignExplicitEditPatch(),
+            },
+            lotWorkspaceOpts(lot)
+          );
         }
       } else if (editForm.status === 'Completed') {
         const submitDate = editForm.completeDate || toLocalYmd();
-        const lotUpdates = {
-          status: 'pending approval',
-          receivedBackDate: submitDate,
-        };
+        const isDirectAdminComplete = isAdmin && !isParty;
+        const lotUpdates = isDirectAdminComplete
+          ? {
+              status: 'received back',
+              receivedBackDate: submitDate,
+              completionApprovedAt: new Date().toISOString(),
+              rejectionNote: '',
+            }
+          : {
+              status: 'pending approval',
+              receivedBackDate: submitDate,
+            };
         if (partyChanged) {
           const sel = parties.find((p) => samePartyId(p.id, editForm.partyId));
           lotUpdates.partyId = editForm.partyId;
           lotUpdates.partyName = sel?.name || editForm.partyName;
         }
         await updateLot(editingId, lotUpdates, lotWorkspaceOpts(lot));
+        const nextOv = isDirectAdminComplete ? 'Completed' : 'Pending Approval';
         if (!partyChanged) {
           await updatePartyEdit(
             editingId,
@@ -1437,8 +1518,18 @@ export default function PartyLedger() {
               ...partyBillAmountPatch,
               ...(includeReceipt ? { receipt: receiptToSave } : {}),
               ...buildVoiceAndNotesPatch(),
-              overrideStatus: 'Pending Approval',
+              overrideStatus: nextOv,
               ...(amountChangeNote ? { amountChangeNote } : {}),
+            },
+            lotWorkspaceOpts(lot)
+          );
+        } else {
+          await updatePartyEdit(
+            editingId,
+            {
+              completeDate: submitDate,
+              overrideStatus: nextOv,
+              ...partyReassignExplicitEditPatch(),
             },
             lotWorkspaceOpts(lot)
           );
@@ -1451,6 +1542,17 @@ export default function PartyLedger() {
             { partyId: editForm.partyId, partyName: sel?.name || editForm.partyName },
             lotWorkspaceOpts(lot)
           );
+          const extraReassign = partyReassignExplicitEditPatch();
+          if (editForm.completeDate || Object.keys(extraReassign).length > 0) {
+            await updatePartyEdit(
+              editingId,
+              {
+                ...(editForm.completeDate ? { completeDate: editForm.completeDate } : {}),
+                ...extraReassign,
+              },
+              lotWorkspaceOpts(lot)
+            );
+          }
         }
         if (!partyChanged) {
           await updatePartyEdit(
@@ -1514,6 +1616,16 @@ export default function PartyLedger() {
               ...(includeReceipt ? { receipt: receiptToSave } : {}),
               ...buildVoiceAndNotesPatch(),
               overrideStatus: nextOverrideStatus,
+            },
+            lotWorkspaceOpts(lot)
+          );
+        } else {
+          await updatePartyEdit(
+            editingId,
+            {
+              ...(editForm.completeDate ? { completeDate: editForm.completeDate } : {}),
+              overrideStatus: nextOverrideStatus,
+              ...partyReassignExplicitEditPatch(),
             },
             lotWorkspaceOpts(lot)
           );
@@ -1914,7 +2026,7 @@ export default function PartyLedger() {
         <span>Pictures</span>
         <span style={{
           background: picsCount == null || picsCount > 0 ? 'var(--purple, #4f46e5)' : 'var(--border, #c7d2fe)',
-          color: picsCount == null || picsCount > 0 ? 'var(--card-bg, #ffffff)' : 'var(--purple, #4338ca)',
+          color: picsCount == null || picsCount > 0 ? 'var(--on-purple-text, #ffffff)' : 'var(--text-secondary, #4338ca)',
           borderRadius: 999,
           padding: '1px 7px',
           fontSize: 10,

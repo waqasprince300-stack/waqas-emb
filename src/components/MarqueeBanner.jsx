@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { useApp } from '../context/AppContext';
+import { useAppStatus } from '../context/AppContext';
 
 export default function MarqueeBanner() {
-  const { activeAnnouncement } = useApp();
+  const { activeAnnouncement } = useAppStatus();
   const [isExpired, setIsExpired] = useState(false);
 
   useEffect(() => {
@@ -24,17 +24,20 @@ export default function MarqueeBanner() {
 
   // Determine colors based on severity
   let bgColor = 'var(--primary)'; // Info (blue)
-  let textColor = '#fff';
+  let textColor = 'var(--primary-text, #fff)';
   let icon = '📢';
 
   if (activeAnnouncement.severity === 'warning') {
     bgColor = 'var(--warning)'; // Orange/Yellow
+    textColor = '#0f172a';
     icon = '⚠️';
   } else if (activeAnnouncement.severity === 'urgent') {
     bgColor = 'var(--danger)'; // Red
+    textColor = '#ffffff';
     icon = '🔥';
   } else if (activeAnnouncement.severity === 'success') {
     bgColor = 'var(--success)'; // Green
+    textColor = 'var(--on-success-text, #fff)';
     icon = '🌟';
   }
 

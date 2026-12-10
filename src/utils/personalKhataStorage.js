@@ -78,7 +78,7 @@ export function loadKhataState(scopeUserId) {
         contacts,
         entries,
       };
-      saveKhataState(migrated);
+      saveKhataState(migrated, scopeUserId);
       try {
         localStorage.removeItem(STORAGE_KEY_V1);
       } catch {
@@ -103,6 +103,49 @@ export function loadKhataState(scopeUserId) {
     contacts: [],
     entries: [],
   };
+}
+
+/** Read any non-empty anonymous local khata (v2 or v1) without modifying storage. */
+export function peekAnonymousKhataState() {
+  try {
+    const rawV2 = localStorage.getItem(STORAGE_KEY);
+    if (rawV2) {
+      const data = JSON.parse(rawV2);
+      const contacts = Array.isArray(data.contacts) ? data.contacts : [];
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      if (contacts.length > 0 || entries.length > 0) {
+        return {
+          businesses: Array.isArray(data.businesses) ? data.businesses : [],
+          activeBusinessId: String(data.activeBusinessId || '').trim(),
+          contacts,
+          entries,
+        };
+      }
+    }
+    const rawV1 = localStorage.getItem(STORAGE_KEY_V1);
+    if (rawV1) {
+      const legacy = JSON.parse(rawV1);
+      const contactsLegacy = Array.isArray(legacy.contacts) ? legacy.contacts : [];
+      const entriesLegacy = Array.isArray(legacy.entries) ? legacy.entries : [];
+      if (contactsLegacy.length > 0 || entriesLegacy.length > 0) {
+        const defaultBizId = newId();
+        const { contacts, entries } = migrateV1ContactsEntries(
+          defaultBizId,
+          contactsLegacy,
+          entriesLegacy
+        );
+        return {
+          businesses: [{ id: defaultBizId, name: 'Main business', createdAt: nowIso() }],
+          activeBusinessId: defaultBizId,
+          contacts,
+          entries,
+        };
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
 }
 
 export function saveKhataState(state, scopeUserId) {

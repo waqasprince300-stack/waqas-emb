@@ -199,7 +199,7 @@
   width: 100%;
   margin: 20px 0;
   background: var(--primary-light, #2563eb);
-  color: white;
+  color: var(--primary-text, white);
   padding: 10px;
   border-radius: 10px;
   border: none;
@@ -214,7 +214,7 @@
   width: 100%;
   margin-top: 16px;
   background: var(--success, #059669);
-  color: white;
+  color: var(--on-success-text, white);
   padding: 12px;
   border-radius: 10px;
   border: none;
@@ -381,13 +381,18 @@
   }
 
   .card-calculator {
-    padding: 18px;
+    padding: 14px 14px;
     border-radius: 12px;
   }
 
   .title {
-    font-size: 22px;
-    margin-bottom: 20px;
+    font-size: 19px;
+    margin-bottom: 4px;
+  }
+
+  .calc-subtitle {
+    font-size: 12px;
+    margin-bottom: 10px;
   }
 
   .row,
@@ -449,9 +454,14 @@
   }
 
   .calc-row.box {
-    padding: 12px;
+    padding: 36px 12px 12px;
     border: 1px solid var(--border, #e5e7eb);
     background: var(--card-bg, #fff);
+  }
+
+  .calc-row.box .deleteBtn {
+    top: 8px;
+    right: 10px;
   }
 
   .quick-parts {
@@ -465,12 +475,12 @@
   }
 
   .card-calculator {
-    padding: 16px;
+    padding: 12px 12px;
   }
 
   .title {
-    font-size: 20px;
-    margin-bottom: 18px;
+    font-size: 18px;
+    margin-bottom: 4px;
   }
 
   .row,

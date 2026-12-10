@@ -1,9 +1,88 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import Loader from './Loader';
 
+let openModalCount = 0;
+let savedBodyOverflow = '';
+const modalEscapeStack = [];
+let escapeSeq = 0;
+
+function onGlobalModalKeyDown(e) {
+  if (e.key !== 'Escape') return;
+  if (typeof document !== 'undefined' && document.querySelector('.swal2-container')) return;
+  const top = modalEscapeStack[modalEscapeStack.length - 1];
+  if (top) {
+    e.preventDefault();
+    top.close();
+  }
+}
+
+function lockBodyScroll() {
+  if (typeof document === 'undefined') return;
+  if (openModalCount === 0) {
+    savedBodyOverflow = document.body.style.overflow || '';
+    document.body.style.overflow = 'hidden';
+  }
+  openModalCount += 1;
+}
+
+function unlockBodyScroll() {
+  if (typeof document === 'undefined') return;
+  openModalCount = Math.max(0, openModalCount - 1);
+  if (openModalCount === 0) {
+    document.body.style.overflow = savedBodyOverflow;
+  }
+}
+
+function registerModalEscape(closeFn) {
+  if (typeof window === 'undefined') return () => {};
+  const entry = { id: ++escapeSeq, close: closeFn };
+  modalEscapeStack.push(entry);
+  if (modalEscapeStack.length === 1) {
+    window.addEventListener('keydown', onGlobalModalKeyDown);
+  }
+  return () => {
+    const idx = modalEscapeStack.findIndex((item) => item.id === entry.id);
+    if (idx !== -1) modalEscapeStack.splice(idx, 1);
+    if (modalEscapeStack.length === 0) {
+      window.removeEventListener('keydown', onGlobalModalKeyDown);
+    }
+  };
+}
+
 export function Modal({ title, onClose, children, footer, wide, onFormSubmit, overlayClassName, maxWidth }) {
-  const overlayClass = ['modal-overlay', overlayClassName].filter(Boolean).join(' ');
+  const [isClosing, setIsClosing] = useState(false);
+  const closingRef = useRef(false);
+  const timerRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setIsClosing(true);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      onCloseRef.current?.();
+    }, 150);
+  }, []);
+
+  useEffect(() => {
+    lockBodyScroll();
+    const unregisterEscape = registerModalEscape(() => requestClose());
+    return () => {
+      unregisterEscape();
+      unlockBodyScroll();
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [requestClose]);
+
+  const overlayClass = ['modal-overlay', overlayClassName, isClosing ? 'modal-closing' : '']
+    .filter(Boolean)
+    .join(' ');
   const body = (
     <>
       <div className="modal-body">{children}</div>
@@ -15,13 +94,13 @@ export function Modal({ title, onClose, children, footer, wide, onFormSubmit, ov
     <div
       className={overlayClass}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div className="modal-box" style={{ maxWidth: maxWidth || (wide ? 820 : 680) }}>
         <div className="modal-header">
           <h3>{title}</h3>
-          <button type="button" className="modal-close" onClick={onClose}>
+          <button type="button" className="modal-close" onClick={requestClose}>
             ×
           </button>
         </div>
@@ -245,17 +324,48 @@ export function EmptyState({ message = 'No records found' }) {
 }
 
 export function ConfirmDialog({ message, onConfirm, onCancel, confirming }) {
-  return (
+  const [isClosing, setIsClosing] = useState(false);
+  const closingRef = useRef(false);
+  const timerRef = useRef(null);
+  const onCancelRef = useRef(onCancel);
+  const confirmingRef = useRef(confirming);
+  onCancelRef.current = onCancel;
+  confirmingRef.current = confirming;
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current || confirmingRef.current) return;
+    closingRef.current = true;
+    setIsClosing(true);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      onCancelRef.current?.();
+    }, 150);
+  }, []);
+
+  useEffect(() => {
+    lockBodyScroll();
+    const unregisterEscape = registerModalEscape(() => requestClose());
+    return () => {
+      unregisterEscape();
+      unlockBodyScroll();
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [requestClose]);
+
+  const dialog = (
     <div
-      className="modal-overlay"
+      className={`modal-overlay${isClosing ? ' modal-closing' : ''}`}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !confirming) onCancel();
+        if (e.target === e.currentTarget && !confirming) requestClose();
       }}
     >
       <div className="modal-box" style={{ maxWidth: 400 }}>
         <div className="modal-header">
           <h3>Confirm Delete</h3>
-          <button className="modal-close" onClick={onCancel} disabled={confirming}>
+          <button className="modal-close" onClick={requestClose} disabled={confirming}>
             ×
           </button>
         </div>
@@ -263,7 +373,7 @@ export function ConfirmDialog({ message, onConfirm, onCancel, confirming }) {
           <p style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6 }}>{message}</p>
         </div>
         <div className="modal-footer">
-          <button className="btn btn-ghost" onClick={onCancel} disabled={confirming}>
+          <button className="btn btn-ghost" onClick={requestClose} disabled={confirming}>
             Cancel
           </button>
           <button
@@ -284,6 +394,11 @@ export function ConfirmDialog({ message, onConfirm, onCancel, confirming }) {
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(dialog, document.body);
+  }
+  return dialog;
 }
 
 /** Smoothly scroll a paginated section (or scrollable modal container) back into view on page change. */

@@ -108,9 +108,11 @@ export default function SummaryCards({
                 value: netReceivable > 0 ? `₨${netReceivable.toLocaleString()}` : `₨${advanceAvailable.toLocaleString()}`,
                 lakhCrore: formatLakhCrore(netReceivable > 0 ? netReceivable : advanceAvailable),
                 color: netReceivable > 0 ? 'var(--danger, #f28b82)' : 'var(--warning, #fde293)',
-                note: latestFinalizedBill
-                  ? `Baqi udhaar (Bill #${latestFinalizedBill.billNo} Baqaya${billable.length > 0 ? ` + ${billable.length} unbilled` : ''})`
-                  : (netReceivable > 0 ? 'Baqi udhaar (Work − Received)' : 'Advance surplus'),
+                note: viewAllWorkspaces && businessOwners?.length > 1
+                  ? `Combined all owners Baqaya${billable.length > 0 ? ` (+ ${billable.length} unbilled)` : ''}`
+                  : latestFinalizedBill
+                    ? `Baqi udhaar (Bill #${latestFinalizedBill.billNo} Baqaya${billable.length > 0 ? ` + ${billable.length} unbilled` : ''})`
+                    : (netReceivable > 0 ? 'Baqi udhaar (Work − Received)' : 'Advance surplus'),
                 badge: netReceivable > 0 && pendingPercent > 0 ? `${pendingPercent}% Pending` : null,
                 badgeBg: 'var(--danger-bg, rgba(90, 48, 48, 0.6))',
                 badgeColor: 'var(--danger, #f28b82)',

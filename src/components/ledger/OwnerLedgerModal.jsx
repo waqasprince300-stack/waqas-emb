@@ -10,6 +10,9 @@ import { useApp } from '../../context/AppContext';
 import OwnerBillModal from './OwnerBillModal';
 import OwnerBillsListModal from './OwnerBillsListModal';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
+import { isAutoOwnerLotSettlement, isOwnerPartyMatch } from '../../utils/paymentDisplay';
+import { ownerSettledAmountForLot } from '../../utils/lotKeyHelpers';
+import { computeWorkspaceOwnerReceivable, parseTallyBaqayaAmount } from '../../utils/ownerReceivable';
 
 const localTodayISO = () => {
   const d = new Date();
@@ -150,8 +153,18 @@ function TallyModal({ ownerId, ownerName, currentBalance = 0, onClose, onAdded }
   );
 }
 
-export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, onClose, onRefresh }) {
-  const { markLotsBilledLocally, revertLotsBilledLocally } = useApp();
+export default function OwnerLedgerModal({
+  ownerId,
+  ownerName,
+  payments,
+  lots,
+  workspaceOptions = [],
+  onSwitchOwner = null,
+  primaryOwnerId = '',
+  onClose,
+  onRefresh,
+}) {
+  const { markLotsBilledLocally, revertLotsBilledLocally, businessOwners = [] } = useApp();
   const [showTallyModal, setShowTallyModal] = useState(false);
   const [showBillModal, setShowBillModal] = useState(false);
   const [showBillsList, setShowBillsList] = useState(false);
@@ -164,6 +177,7 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
   const [customDateRange, setCustomDateRange] = useState({ start: '', end: '' });
 
   const fetchBills = useCallback(async () => {
+    if (!ownerId) return;
     try {
       const res = await apiService.getOwnerBills(ownerId);
       setBills(res?.bills || []);
@@ -175,38 +189,23 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
   }, [ownerId]);
 
   useEffect(() => {
+    setBills([]);
+    setBillsDefaults(null);
+    setBillsCount(0);
+    setSelectedBillToView(null);
     fetchBills();
   }, [fetchBills]);
   
   // Build raw rows
   const raw = [];
   const normalizedOwnerId = normalizedBusinessOwnerId(ownerId);
-
-  const parseBaqayaFromTally = (p) => {
-    if (!p) return null;
-    const note = String(p.note || '').trim();
-    if (/^\[Checkpoint\]/i.test(note)) return null;
-    const m = note.match(/Baqaya:\s*Rs\s*(-?[0-9,]+)/i);
-    if (m) {
-      const parsed = Number(m[1].replace(/,/g, ''));
-      if (Number.isFinite(parsed)) return parsed;
-    }
-    if (!p.ownerBillId && Number(p.amount || 0) === 0) return null;
-    if (p.amount != null && Number.isFinite(Number(p.amount))) {
-      return Number(p.amount);
-    }
-    return null;
-  };
-
-  const isAutoOwnerLotSettlement = (p) => {
-    if (!p || p.type !== 'Paid') return false;
-    if (p.ownerBillId) return true;
-    if (p.billedInBillNo && p.billedInBillNo !== 'none') return true;
-    const note = String(p.note || '').trim();
-    if (note.includes('billed to owner')) return true;
-    return /^(Billable lot settled|Defective lot settled|Lot completed|Rework lot settled|Rework lot completed)/i.test(
-      note
-    );
+  const effectivePrimaryOwnerId =
+    normalizedBusinessOwnerId(primaryOwnerId) ||
+    normalizedBusinessOwnerId(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '');
+  const isPrimaryOwner = !effectivePrimaryOwnerId || normalizedOwnerId === effectivePrimaryOwnerId;
+  const belongsToOwnerWorkspace = (rawDocBizId) => {
+    const docBiz = normalizedBusinessOwnerId(rawDocBizId);
+    return docBiz ? docBiz === normalizedOwnerId : isPrimaryOwner;
   };
 
   // Map finalized bills by ID so lots billed inside an OwnerBill sort cleanly right BEFORE that bill's Tally marker
@@ -222,22 +221,17 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
     `${String(lotNo || '').trim().toLowerCase()}::${isRework ? '1' : '0'}`;
 
   lots.forEach((l) => {
-    const lotBizId = normalizedBusinessOwnerId(l.businessOwnerId) || normalizedBusinessOwnerId(l.ownerWorkspaceId);
-    if (lotBizId === normalizedOwnerId && (l.ownerBillId || l.billedInBillNo || String(l.status || '').toLowerCase() === 'completed')) {
+    const lotBizId = l.businessOwnerId || l.ownerWorkspaceId;
+    if (belongsToOwnerWorkspace(lotBizId) && (l.ownerBillId || l.billedInBillNo || String(l.status || '').toLowerCase() === 'completed')) {
       const lotNum = String(l.lotNo || l.lotNumber || '').trim();
       if (lotNum) billedLotKeys.add(lotKeyFor(lotNum, Boolean(l.isRework)));
     }
   });
 
   payments.forEach((p) => {
-    const pParty = String(p.party || '').toLowerCase().trim();
-    const oName = String(ownerName || '').toLowerCase().trim();
-    const isOwnerParty = pParty === 'owner' || pParty === '' || (oName && pParty === oName);
-
-    const pWid = normalizedBusinessOwnerId(p.businessOwnerId) || normalizedBusinessOwnerId(p.ownerWorkspaceId) || normalizedBusinessOwnerId(p.ownerWorkspace);
-    const matchesWorkspace = pWid === normalizedOwnerId;
-
-    if (matchesWorkspace && isOwnerParty && isAutoOwnerLotSettlement(p) && p.linkedLot) {
+    const isOwnerParty = isOwnerPartyMatch(p, { allowEmpty: true, ownerName });
+    const pWid = p.businessOwnerId || p.ownerWorkspaceId || p.ownerWorkspace;
+    if (belongsToOwnerWorkspace(pWid) && isOwnerParty && isAutoOwnerLotSettlement(p) && p.linkedLot) {
       const cleanNo = String(p.linkedLot).replace(/\s*\(rework\)\s*/i, '').trim();
       const payRework = /rework/i.test(p.linkedLot || '') || /rework/i.test(p.note || '');
       if (cleanNo) billedLotKeys.add(lotKeyFor(cleanNo, payRework));
@@ -250,26 +244,17 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
   // Filter payments for this owner
   // Only payments where type === 'Received' or 'Paid' or 'Tally' and party === 'Owner' (or blank, or matching owner name)
   const ownerPayments = payments.filter((p) => {
-    const pParty = String(p.party || '').toLowerCase().trim();
-    const oName = String(ownerName || '').toLowerCase().trim();
-    
-    const isOwnerParty = 
-      pParty === 'owner' || 
-      pParty === '' || 
-      (oName && pParty === oName);
+    const pWid = p.businessOwnerId || p.ownerWorkspaceId || p.ownerWorkspace;
+    const matchesWorkspace = belongsToOwnerWorkspace(pWid);
 
-    const pWid = normalizedBusinessOwnerId(p.businessOwnerId) || normalizedBusinessOwnerId(p.ownerWorkspaceId) || normalizedBusinessOwnerId(p.ownerWorkspace);
-    const matchesWorkspace = pWid === normalizedOwnerId;
-    
-    // Ignore auto-generated payments for settled lots because we already iterate over lots separately.
-    const isAutoBill = isAutoOwnerLotSettlement(p);
-    
     // Tally markers don't have amounts but we want to show them
     if (p.type === 'Tally' && (p.businessOwnerId === ownerId || matchesWorkspace)) {
       return true;
     }
-    
-    return isOwnerParty && matchesWorkspace && !isAutoBill;
+
+    const isOwnerParty = isOwnerPartyMatch(p, { allowEmpty: true, ownerName });
+    // Ignore auto-generated payments for settled lots because we already iterate over lots separately.
+    return isOwnerParty && matchesWorkspace && !isAutoOwnerLotSettlement(p);
   });
 
   ownerPayments.forEach((p) => {
@@ -291,7 +276,7 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
     const amt = Number(p.amount || 0);
     const isReceived = p.type === 'Received'; // Received from owner
     const isTally = p.type === 'Tally';
-    const tallyBaqaya = isTally ? parseBaqayaFromTally(p) : null;
+    const tallyBaqaya = isTally ? parseTallyBaqayaAmount(p) : null;
 
     raw.push({
       rowKey: `paid-${p.id || p._id}`,
@@ -311,9 +296,8 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
 
   // Filter lots for this owner (already billed / settled for timeline — never pull unbilled 'received back' lots)
   const ownerLots = lots.filter((l) => {
-    const lotBizId = normalizedBusinessOwnerId(l.businessOwnerId) || normalizedBusinessOwnerId(l.ownerWorkspaceId);
-    const matchesWorkspace = lotBizId === normalizedOwnerId;
-    if (!matchesWorkspace) return false;
+    const lotBizId = l.businessOwnerId || l.ownerWorkspaceId;
+    if (!belongsToOwnerWorkspace(lotBizId)) return false;
     const statusLower = String(l.status || '').toLowerCase().trim();
     const isBilledInBill = Boolean(l.ownerBillId || l.billedInBillNo);
     if (isBilledInBill || statusLower === 'completed') return true;
@@ -323,11 +307,37 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
   });
 
   // Billable lots for this owner (status === 'received back' and ready to be billed)
-  const billableLotsForOwner = lots.filter((l) => {
-    const lotBizId = normalizedBusinessOwnerId(l.businessOwnerId) || normalizedBusinessOwnerId(l.ownerWorkspaceId);
-    const matchesWorkspace = lotBizId === normalizedOwnerId;
-    return matchesWorkspace && String(l.status || '').toLowerCase() === 'received back' && !l.ownerBillId && !l.billedInBillNo;
-  });
+  const settledOwnerScope = effectivePrimaryOwnerId || normalizedOwnerId;
+  const billableLotsForOwner = lots
+    .filter((l) => {
+      const lotBizId = l.businessOwnerId || l.ownerWorkspaceId;
+      return (
+        belongsToOwnerWorkspace(lotBizId) &&
+        String(l.status || '').toLowerCase() === 'received back' &&
+        !l.ownerBillId &&
+        !l.billedInBillNo
+      );
+    })
+    .map((l) => ({
+      ...l,
+      _ownerSettledAmount: ownerSettledAmountForLot(l, payments, settledOwnerScope),
+    }));
+
+  const directCompletedLotsForOwner = lots
+    .filter((l) => {
+      const lotBizId = l.businessOwnerId || l.ownerWorkspaceId;
+      return (
+        belongsToOwnerWorkspace(lotBizId) &&
+        String(l.status || '').toLowerCase() === 'completed' &&
+        !l.ownerBillId &&
+        !l.billedInBillNo
+      );
+    })
+    .map((l) => ({
+      ...l,
+      _ownerSettledAmount: 0,
+      _directCompletedUnbilled: true,
+    }));
 
   ownerLots.forEach((l) => {
     const bill = getBusinessBillAmount(l) || Number(l.billAmount || 0);
@@ -417,15 +427,62 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
     periodReceived = displayRows.reduce((s, r) => s + Number(r.received || 0), 0);
   }
 
-  const latestBillBaqaya = billsDefaults?.lastSabqaBaqaya != null && bills.length > 0
-    ? Number(billsDefaults.lastSabqaBaqaya)
-    : null;
+  const finalizedBillsList = (bills || []).filter((b) => b.status !== 'draft');
+  const firstBillAnchorMs = (() => {
+    const times = finalizedBillsList
+      .map((b) => parseDateValue(b.createdAt || b.date)?.getTime() || 0)
+      .filter((t) => Number.isFinite(t) && t > 0);
+    return times.length > 0 ? Math.min(...times) : null;
+  })();
+
+  const receivableSummary = computeWorkspaceOwnerReceivable({
+    bizId: normalizedOwnerId,
+    bizName: ownerName,
+    isPrimary: isPrimaryOwner,
+    primaryOwnerId: effectivePrimaryOwnerId || normalizedOwnerId,
+    wsBills: bills,
+    wsDefaults: billsDefaults,
+    lots,
+    payments,
+  });
 
   const calculatedNet = withBalance.length ? withBalance[withBalance.length - 1].balanceAfter : 0;
-  const hasAnyTally = withBalance.some((r) => r.paymentType === 'Tally' && r.tallyBaqaya != null);
-  const netBalance = latestBillBaqaya != null && !hasAnyTally
-    ? latestBillBaqaya
+  const netBalance = receivableSummary.hasAnchor
+    ? receivableSummary.receivable
     : calculatedNet;
+
+  const billModalCandidateLots = (() => {
+    const appendUnbilled = [...billableLotsForOwner, ...directCompletedLotsForOwner];
+    if (!selectedBillToView) return appendUnbilled;
+    const existingIds = new Set();
+    const existingRows = (selectedBillToView.lots || []).map((bLot) => {
+      const lid = String(bLot.lotId || bLot._id || bLot.id || '');
+      if (lid) existingIds.add(lid);
+      const found = lots.find(
+        (l) => String(l.id || l._id) === lid
+      );
+      return (
+        found || {
+          _id: bLot.lotId,
+          id: bLot.lotId,
+          lotNo: bLot.lotNo,
+          lotNumber: bLot.lotNo,
+          designNo: bLot.designNo,
+          suitComponent: bLot.suitComponent || 'main',
+          suitQuantity: bLot.quantity,
+          rate: bLot.rate,
+          billAmount: bLot.amount,
+          status: 'completed',
+          ownerBillId: selectedBillToView.id || selectedBillToView._id,
+          billedInBillNo: selectedBillToView.billNo,
+        }
+      );
+    });
+    return [
+      ...existingRows,
+      ...appendUnbilled.filter((l) => !existingIds.has(String(l.id || l._id || ''))),
+    ];
+  })();
 
   const currentNetBalance =
     dateRange !== 'all' && displayRows.length > 0
@@ -442,8 +499,33 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
     <Modal wide title={`${ownerName || 'Business Owner'} — Ledger`} onClose={onClose}>
       <div className="party-ledger-modal-body">
         <div style={{ padding: '0 0 8px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>Filter Ledger:</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>Filter Ledger:</div>
+              {workspaceOptions.length > 1 && typeof onSwitchOwner === 'function' && (
+                <select
+                  aria-label="Switch Owner Workspace"
+                  value={String(ownerId || '')}
+                  onChange={(e) => onSwitchOwner(e.target.value)}
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    padding: '5px 10px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                    background: 'var(--card-bg)',
+                    color: 'var(--text-primary)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {workspaceOptions.map((opt) => (
+                    <option key={String(opt.id)} value={String(opt.id)}>
+                      Workspace: {opt.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
             <DateRangeSelect
               value={dateRange}
               onChange={setDateRange}
@@ -513,6 +595,53 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
                 </span>
               )}
             </div>
+            {dateRange === 'all' && receivableSummary.hasAnchor && (
+              <div
+                style={{
+                  marginTop: 10,
+                  display: 'flex',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  background: 'rgba(255, 255, 255, 0.04)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  padding: '8px 12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>{receivableSummary.anchorLabel}:</span>
+                  <span style={{ color: 'var(--warning, #f59e0b)', fontWeight: 700 }}>
+                    {Number(receivableSummary.baseBaqaya || 0) < 0 ? '-' : ''}{formatMoney(receivableSummary.baseBaqaya || 0)}
+                  </span>
+                </div>
+                <span style={{ color: 'var(--text-muted)', opacity: 0.45 }}>|</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>+ Unbilled Billable ({receivableSummary.unbilledLotsCount}):</span>
+                  <span style={{ color: 'var(--danger, #ef4444)', fontWeight: 700 }}>
+                    +{formatMoney(receivableSummary.unbilledLotsWork)}
+                  </span>
+                </div>
+                {receivableSummary.directCompletedUnbilledCount > 0 && (
+                  <>
+                    <span style={{ color: 'var(--text-muted)', opacity: 0.45 }}>|</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                      <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>+ Direct Completed ({receivableSummary.directCompletedUnbilledCount}):</span>
+                      <span style={{ color: 'var(--danger, #ef4444)', fontWeight: 700 }}>
+                        +{formatMoney(receivableSummary.directCompletedUnbilledWork)}
+                      </span>
+                    </div>
+                  </>
+                )}
+                <span style={{ color: 'var(--text-muted)', opacity: 0.45 }}>|</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>− Unadjusted Payments ({receivableSummary.freshReceivedCount}):</span>
+                  <span style={{ color: 'var(--success, #10b981)', fontWeight: 700 }}>
+                    −{formatMoney(receivableSummary.freshReceived)}
+                  </span>
+                </div>
+              </div>
+            )}
             {dateRange !== 'all' && (
               <div
                 style={{
@@ -874,55 +1003,37 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
       )}
       {showBillModal && (
         <OwnerBillModal
+          key={`ledger-bill-${ownerId}-${selectedBillToView?.id || selectedBillToView?._id || 'new'}`}
           ownerId={ownerId}
           ownerName={ownerName}
-          candidateLots={
-            selectedBillToView
-              ? [
-                  ...(selectedBillToView.lots || []).map((bLot) => {
-                    const found = lots.find(
-                      (l) => String(l.id || l._id) === String(bLot.lotId || bLot._id || bLot.id)
-                    );
-                    return (
-                      found || {
-                        _id: bLot.lotId,
-                        id: bLot.lotId,
-                        lotNo: bLot.lotNo,
-                        lotNumber: bLot.lotNo,
-                        designNo: bLot.designNo,
-                        suitComponent: bLot.suitComponent || 'main',
-                        suitQuantity: bLot.quantity,
-                        rate: bLot.rate,
-                        billAmount: bLot.amount,
-                        status: 'completed',
-                        ownerBillId: selectedBillToView.id || selectedBillToView._id,
-                        billedInBillNo: selectedBillToView.billNo,
-                      }
-                    );
-                  }),
-                  ...billableLotsForOwner,
-                ]
-              : billableLotsForOwner
-          }
+          candidateLots={billModalCandidateLots}
           candidatePayments={ownerPayments}
           existingBill={selectedBillToView}
           initialPreviousBalance={billsDefaults?.lastSabqaBaqaya != null ? Number(billsDefaults.lastSabqaBaqaya) : netBalance}
+          initialFirstBillAnchorMs={firstBillAnchorMs}
+          workspaceOptions={!selectedBillToView && workspaceOptions.length > 1 ? workspaceOptions : []}
+          onSwitchWorkspace={!selectedBillToView && workspaceOptions.length > 1 ? onSwitchOwner : null}
+          onRefreshPayments={() => void onRefresh?.()}
           onClose={() => {
             setShowBillModal(false);
             setSelectedBillToView(null);
           }}
           onSaved={(savedBill) => {
+            const savedBizId = String(savedBill?.businessOwnerId || ownerId || '');
             const billedLots = savedBill?.lots || billableLotsForOwner;
             if (selectedBillToView) {
               revertLotsBilledLocally?.(
                 selectedBillToView.id || selectedBillToView._id,
                 selectedBillToView.billNo,
                 selectedBillToView.bookNo,
-                ownerId
+                savedBizId,
+                selectedBillToView.lots
               );
             }
-            clearOwnerBillsSessionCache(ownerId);
-            markLotsBilledLocally?.(billedLots, savedBill);
+            clearOwnerBillsSessionCache(savedBizId);
+            if (savedBill?.status !== 'draft') {
+              markLotsBilledLocally?.(billedLots, { ...savedBill, businessOwnerId: savedBizId });
+            }
             onRefresh?.();
             fetchBills();
           }}
@@ -932,6 +1043,8 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
         <OwnerBillsListModal
           ownerId={ownerId}
           ownerName={ownerName}
+          workspaceOptions={workspaceOptions.length > 1 ? workspaceOptions : []}
+          onSwitchOwner={workspaceOptions.length > 1 ? onSwitchOwner : null}
           onClose={() => setShowBillsList(false)}
           onSelectBill={(b) => {
             setSelectedBillToView(b);
@@ -941,9 +1054,12 @@ export default function OwnerLedgerModal({ ownerId, ownerName, payments, lots, o
             setSelectedBillToView(null);
             setShowBillModal(true);
           }}
-          onBillDeleted={(b) => {
-            clearOwnerBillsSessionCache(ownerId);
-            revertLotsBilledLocally?.(b?.id || b?._id, b?.billNo, b?.bookNo, ownerId);
+          onBillDeleted={(b, deletedOwnerId) => {
+            const ownerForRevert = String(
+              deletedOwnerId || b?.businessOwnerId?._id || b?.businessOwnerId || ownerId || ''
+            );
+            clearOwnerBillsSessionCache(ownerForRevert);
+            revertLotsBilledLocally?.(b?.id || b?._id, b?.billNo, b?.bookNo, ownerForRevert, b?.lots);
             onRefresh?.();
             fetchBills();
           }}

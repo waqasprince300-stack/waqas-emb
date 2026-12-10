@@ -1,10 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import apiService from '../services/api';
 import { useApp } from '../context/AppContext';
 import LoaderDashboard from '../components/LoaderDashboard';
 import DeletePartyLoginModal from '../components/DeletePartyLoginModal';
-import { EmptyState, SearchBar } from '../components/UI';
+import { EmptyState, PaginationFooter, SearchBar } from '../components/UI';
 import { compareRowsByUpdatedNewestFirst } from '../utils/dateFilters';
 import { formatApiError } from '../utils/formatApiError';
 import {
@@ -35,8 +35,11 @@ export default function UserApprovals() {
   const [savingId, setSavingId] = useState('');
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+  const PAGE_SIZE = 15;
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const listTopRef = useRef(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteModalError, setDeleteModalError] = useState('');
   const [approvalForms, setApprovalForms] = useState({});
@@ -208,19 +211,50 @@ export default function UserApprovals() {
       .sort((a, b) => compareRowsByUpdatedNewestFirst(a, b, 'user'));
   }, [users, searchQuery, statusFilter]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedUsers.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * PAGE_SIZE;
+  const paginatedUsers = useMemo(
+    () => sortedUsers.slice(pageStart, pageStart + PAGE_SIZE),
+    [sortedUsers, pageStart]
+  );
+
+  const activePartyIds = useMemo(
+    () =>
+      new Set(
+        (parties || [])
+          .map((p) => String(p?.id ?? p?._id ?? '').trim())
+          .filter(Boolean)
+      ),
+    [parties]
+  );
+
+  const hasValidActiveParty = (user) => {
+    const pid = normalizedPartyIdFromUser(user).trim();
+    const pname = String(user?.partyName || '').trim();
+    if (!pid || pname === 'Unknown (deleted)') return false;
+    return activePartyIds.has(pid);
+  };
+
   const getUserRowView = (user) => {
     const id = getUserId(user);
     const form = approvalForms[id] || { partyId: normalizedPartyIdFromUser(user) };
     const isPending = user.status === 'pending';
+    const isRejected = user.status === 'rejected';
     const isApproved = user.status === 'approved';
     const isDisabled = user.status === 'disabled';
     return {
       id,
       form,
       isSaving: savingId === id,
-      canEditParty: isPending || isApproved || isDisabled,
+      canEditParty: isPending || isRejected || isApproved || isDisabled,
       partyChanged:
         !isPending &&
+        !isRejected &&
         normalizePartyIdRef(form.partyId).trim() !== normalizedPartyIdFromUser(user),
       badge: getAccountStatusBadge(user.status),
     };
@@ -229,14 +263,16 @@ export default function UserApprovals() {
   const renderUserActions = (user, { fullWidth = false, partyChanged = false } = {}) => {
     const id = getUserId(user);
     const isPending = user.status === 'pending';
+    const isRejected = user.status === 'rejected';
     const isApproved = user.status === 'approved';
     const isDisabled = user.status === 'disabled';
+    const canEnableDisabled = !isDisabled || hasValidActiveParty(user);
     const isSaving = savingId === id;
     const flexStyle = fullWidth ? { flex: 1 } : undefined;
 
     return (
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {isPending && (
+        {(isPending || isRejected) && (
           <>
             <button
               className="btn btn-success btn-sm"
@@ -244,20 +280,22 @@ export default function UserApprovals() {
               disabled={isSaving}
               onClick={() => approveUser(user)}
             >
-              Approve
+              {isRejected ? 'Re-approve' : 'Approve'}
             </button>
-            <button
-              className="btn btn-ghost btn-sm"
-              style={{
-                color: 'var(--danger, #b91c1c)',
-                borderColor: 'var(--danger-bg, #fecaca)',
-                ...flexStyle,
-              }}
-              disabled={isSaving}
-              onClick={() => rejectUser(user)}
-            >
-              Reject
-            </button>
+            {isPending && (
+              <button
+                className="btn btn-ghost btn-sm"
+                style={{
+                  color: 'var(--danger, #b91c1c)',
+                  borderColor: 'var(--danger-bg, #fecaca)',
+                  ...flexStyle,
+                }}
+                disabled={isSaving}
+                onClick={() => rejectUser(user)}
+              >
+                Reject
+              </button>
+            )}
           </>
         )}
 
@@ -291,7 +329,12 @@ export default function UserApprovals() {
           <button
             className="btn btn-success btn-sm"
             style={flexStyle}
-            disabled={isSaving}
+            disabled={isSaving || !canEnableDisabled}
+            title={
+              canEnableDisabled
+                ? 'Re-enable this party user'
+                : 'Assign an active party (Save party) or restore the deleted party before enabling'
+            }
             onClick={() => enableUser(user)}
           >
             Enable
@@ -405,6 +448,7 @@ export default function UserApprovals() {
       </div>
 
       <div
+        ref={listTopRef}
         style={{
           display: 'flex',
           gap: 10,
@@ -459,14 +503,14 @@ export default function UserApprovals() {
               </tr>
             </thead>
             <tbody>
-              {sortedUsers.length === 0 ? (
+              {paginatedUsers.length === 0 ? (
                 <tr>
                   <td colSpan={5}>
                     <EmptyState message="No users found" />
                   </td>
                 </tr>
               ) : (
-                sortedUsers.map((user) => {
+                paginatedUsers.map((user) => {
                   const { id, form, isSaving, canEditParty, partyChanged, badge } = getUserRowView(user);
 
                   return (
@@ -527,10 +571,10 @@ export default function UserApprovals() {
 
       {/* Mobile View */}
       <div className="mobile-only-ghausia-cards" style={{ marginTop: 16 }}>
-        {sortedUsers.length === 0 ? (
+        {paginatedUsers.length === 0 ? (
           <EmptyState message="No users found" />
         ) : (
-          sortedUsers.map((user) => {
+          paginatedUsers.map((user) => {
             const { id, form, isSaving, canEditParty, partyChanged, badge } = getUserRowView(user);
 
             return (
@@ -566,7 +610,6 @@ export default function UserApprovals() {
                     onChange={(event) => setFormValue(id, 'partyId', event.target.value)}
                     style={{
                       width: '100%',
-                      fontSize: 13,
                       padding: '6px 10px',
                       ...(partyChanged
                         ? {
@@ -590,6 +633,18 @@ export default function UserApprovals() {
           })
         )}
       </div>
+
+      {sortedUsers.length > PAGE_SIZE && (
+        <PaginationFooter
+          currentPage={safePage}
+          totalPages={totalPages}
+          totalItems={sortedUsers.length}
+          pageStart={pageStart}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+          scrollTargetRef={listTopRef}
+        />
+      )}
 
       <DeletePartyLoginModal
         user={deleteTarget}

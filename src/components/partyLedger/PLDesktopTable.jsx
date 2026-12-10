@@ -49,12 +49,12 @@ export default function PLDesktopTable({
   pendingRevisionIsReal,
 }) {
   const colWeights = [
-    9.0, // Lot No
+    7.2, // Lot No
     5.8, // Design No
     8.6, // Description
-    5.2, // Fabric
-    5.6, // Colors
-    5.2, // Pieces
+    8.4, // Fabric
+    4.7, // Colors
+    4.7, // Pieces
     7.0, // Allot Date
     7.0, // Complete Date
     ...(showPartyNameCol ? [7.0] : []),
@@ -137,13 +137,20 @@ export default function PLDesktopTable({
                     </td>
                     <td>
                       <span
+                        title={l.fabric || l.itemType || ''}
                         style={{
                           background: 'var(--primary-bg, #f0f9ff)',
                           color: 'var(--primary-light, #0369a1)',
                           border: '1px solid var(--border, #bae6fd)',
                           borderRadius: 6,
-                          padding: '2px 8px',
+                          padding: '2px 7px',
                           fontSize: 12,
+                          whiteSpace: 'nowrap',
+                          display: 'inline-block',
+                          maxWidth: '100%',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          verticalAlign: 'middle',
                         }}
                       >
                         {l.fabric || l.itemType}

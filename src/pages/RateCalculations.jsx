@@ -33,13 +33,19 @@ import './calculator.css';
 
 import Loader from '../components/Loader';
 
+let rowUidSeq = 0;
+const withRowUid = (row) => ({
+  _uid: row?._uid || `row-${++rowUidSeq}`,
+  ...row,
+});
+
 export default function StitchCalculator() {
   const { isParty } = useAuth();
   const { activeBusinessOwnerId } = useApp();
 
   const [customParts, setCustomParts] = useState(() => loadCustomStitchParts());
 
-  const [rows, setRows] = useState([emptyStitchRow()]);
+  const [rows, setRows] = useState(() => [withRowUid(emptyStitchRow())]);
 
   const [rate, setRate] = useState('');
 
@@ -165,7 +171,7 @@ export default function StitchCalculator() {
 
   const addRow = useCallback(
     (partId = '') => {
-      setRows((prev) => [...prev, emptyStitchRow(partId, customParts)]);
+      setRows((prev) => [...prev, withRowUid(emptyStitchRow(partId, customParts))]);
     },
     [customParts]
   );
@@ -190,14 +196,22 @@ export default function StitchCalculator() {
     setLoading(true);
 
     try {
-      const normalizedRows = rows.map((row) => normalizeStitchRow(row, customParts));
+      const normalizedRows = rows.map((row) => {
+        const { _uid: _ignoredUid, ...n } = normalizeStitchRow(row, customParts);
+        return {
+          ...n,
+          baseStitches: Number(n.baseStitches || 0) || 0,
+          repeat: n.repeat === '' ? 0 : Math.max(0, Number(n.repeat) || 0),
+        };
+      });
 
+      const numericRate = rate === '' ? 0 : Math.max(0, Number(rate) || 0);
       const designData = {
         designNumber: designNumber.trim(),
 
         rows: normalizedRows,
 
-        rate,
+        rate: numericRate,
 
         pieces: validPieces,
 
@@ -256,9 +270,9 @@ export default function StitchCalculator() {
       setCustomParts(nextCustom);
     }
 
-    const loaded = rawRows.map((row) => normalizeStitchRow(row, nextCustom));
+    const loaded = rawRows.map((row) => withRowUid(normalizeStitchRow(row, nextCustom)));
 
-    setRows(loaded.length > 0 ? loaded : [emptyStitchRow('', nextCustom)]);
+    setRows(loaded.length > 0 ? loaded : [withRowUid(emptyStitchRow('', nextCustom))]);
 
     setRate(design.rate ?? '');
 
@@ -356,7 +370,7 @@ export default function StitchCalculator() {
           const total = rowStitchTotal(normalized);
 
           return (
-            <div key={index} className="row box calc-row">
+            <div key={row._uid || index} className="row box calc-row">
               <div className="calc-cell">
                 <span className="mob-calc-label">Area</span>
                 <div className="part-cell">
@@ -401,7 +415,9 @@ export default function StitchCalculator() {
                   value={normalized.baseStitches}
                   onChange={(e) => {
                     const v = e.target.value;
-                    updateRow(index, { baseStitches: v === '' ? '' : Math.max(0, Number(v) || 0) });
+                    updateRow(index, {
+                      baseStitches: v === '' ? '' : v.replace(/^-/, ''),
+                    });
                   }}
                   placeholder="e.g. 10000"
                   className="input"
@@ -417,7 +433,9 @@ export default function StitchCalculator() {
                   value={normalized.repeat ?? ''}
                   onChange={(e) => {
                     const val = e.target.value;
-                    updateRow(index, { repeat: val === '' ? '' : Math.max(0, Number(val)) });
+                    updateRow(index, {
+                      repeat: val === '' ? '' : val.replace(/^-/, ''),
+                    });
                   }}
                   className="input"
                   min="0"
@@ -466,7 +484,7 @@ export default function StitchCalculator() {
 
               onChange={(e) => {
                 const v = e.target.value;
-                setRate(v === '' ? '' : String(Math.max(0, Number(v) || 0)));
+                setRate(v === '' ? '' : v.replace(/^-/, ''));
               }}
 
               placeholder="Rate per 1000"
@@ -487,7 +505,10 @@ export default function StitchCalculator() {
 
               onChange={(e) => {
                 const v = e.target.value;
-                setPieces(v === '' ? '' : String(Math.max(1, Number(v) || 1)));
+                setPieces(v === '' ? '' : v.replace(/^-/, ''));
+              }}
+              onBlur={() => {
+                if (pieces === '' || Number(pieces) < 1) setPieces(1);
               }}
 
               placeholder="Pieces"

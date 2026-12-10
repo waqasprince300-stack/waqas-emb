@@ -21,7 +21,7 @@ export default function PersonalKhataShared() {
 
   if (!snapshot || !Array.isArray(snapshot.contacts) || !snapshot.readOnly) {
     return (
-      <div style={{ minHeight: '100vh', background: '#f0f2f5', padding: 24 }}>
+      <div style={{ minHeight: '100vh', background: 'var(--body-bg, #f0f2f5)', padding: 24 }}>
         <div
           style={{
             maxWidth: 520,
@@ -59,7 +59,7 @@ export default function PersonalKhataShared() {
     <div
       style={{
         minHeight: '100vh',
-        background: '#f0f2f5',
+        background: 'var(--body-bg, #f0f2f5)',
         padding: '20px 16px 40px',
         fontFamily: 'system-ui, sans-serif',
       }}
@@ -67,10 +67,10 @@ export default function PersonalKhataShared() {
       <div style={{ maxWidth: 920, margin: '0 auto' }}>
         <div
           style={{
-            background: 'linear-gradient(125deg,var(--primary-light, #0ea5e9),var(--purple, #6366f1),#a855f7)',
+            background: 'linear-gradient(125deg, #0ea5e9, #6366f1, #a855f7)',
             borderRadius: 20,
             padding: '22px 20px',
-            color: 'var(--card-bg, #ffffff)',
+            color: '#ffffff',
             marginBottom: 18,
           }}
         >
@@ -144,7 +144,7 @@ export default function PersonalKhataShared() {
             style={{
               display: 'inline-block',
               marginTop: 16,
-              color: 'var(--card-bg, #ffffff)',
+              color: '#ffffff',
               fontWeight: 700,
               fontSize: 13,
               textDecoration: 'underline',

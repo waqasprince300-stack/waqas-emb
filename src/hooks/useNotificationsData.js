@@ -33,6 +33,7 @@ export function useNotificationsData({ isAuthenticated, userRole }) {
   const [pendingLotNotice, setPendingLotNotice] = useState(null);
   const [activeAnnouncement, setActiveAnnouncement] = useState(null);
   const [partyMotivation, setPartyMotivation] = useState(null);
+  const hasFetchedOnceRef = useRef(false);
 
   const refreshNotifications = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -43,6 +44,7 @@ export function useNotificationsData({ isAuthenticated, userRole }) {
         apiService.getNotificationUnreadCount(),
         apiService.getActiveBroadcasts(),
       ]);
+      hasFetchedOnceRef.current = true;
       setNotifications(Array.isArray(list) ? list : []);
       setNotificationUnreadCount(Number(countRes?.count) || 0);
       
@@ -109,12 +111,14 @@ export function useNotificationsData({ isAuthenticated, userRole }) {
       );
       setNotificationUnreadCount((c) => Math.max(0, c - matchedCount));
     }
+    return matchedCount;
   }, []);
 
   const markNotificationsReadByContext = useCallback(
     async ({ category, type, types, lotId } = {}) => {
       if (!isAuthenticated) return;
-      applyLocalNotificationsReadByContext({ category, type, types, lotId });
+      const matchedCount = applyLocalNotificationsReadByContext({ category, type, types, lotId });
+      if (hasFetchedOnceRef.current && matchedCount === 0) return;
 
       try {
         await apiService.markNotificationsReadByContext({ category, type, types, lotId });
@@ -129,6 +133,7 @@ export function useNotificationsData({ isAuthenticated, userRole }) {
 
   useEffect(() => {
     if (!isAuthenticated || (userRole !== 'admin' && userRole !== 'party')) {
+      hasFetchedOnceRef.current = false;
       setNotifications([]);
       setNotificationUnreadCount(0);
       setPartyMotivation(null);

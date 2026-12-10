@@ -168,7 +168,15 @@ export default function LazyReceiptThumb({
   ]);
 
   if (kind !== 'none') {
-    return <ReceiptThumb receipt={receipt} lotLabel={lotLabel} onOpen={onOpen} size={size} />;
+    return (
+      <ReceiptThumb
+        receipt={receipt}
+        lotId={lotId}
+        lotLabel={lotLabel}
+        onOpen={onOpen}
+        size={size}
+      />
+    );
   }
 
   if (billExists && (loading || !checked)) {

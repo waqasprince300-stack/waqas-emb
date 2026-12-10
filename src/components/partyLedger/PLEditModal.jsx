@@ -116,7 +116,6 @@ export default function PLEditModal({
   onClose,
   parties,
   isParty,
-  isAdmin,
   setReceiptPreview,
   getDisplayStatus,
   samePartyId,
@@ -128,7 +127,10 @@ export default function PLEditModal({
     getDisplayStatus(editingLot) === 'Completed' ||
     ['completed', 'received back'].includes(String(editingLot.status || '').toLowerCase().trim());
   const isSubmittingForApproval =
-    editForm.status === 'Completed' && ledgerEditKind !== 'pendingReview' && !isAlreadyCompleted;
+    isParty &&
+    editForm.status === 'Completed' &&
+    ledgerEditKind !== 'pendingReview' &&
+    !isAlreadyCompleted;
 
   return (
     <Modal

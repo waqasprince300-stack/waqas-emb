@@ -296,9 +296,16 @@ export function buildOwnerBillPdf(billData, options = {}) {
     topRule: true,
     color: C.ink,
   });
-  for (const [dateKey, totalAmt] of billData.groupedPayments || []) {
+  for (const entry of billData.groupedPayments || []) {
+    const [dateKey, totalAmt, shortNote] = Array.isArray(entry)
+      ? entry
+      : [entry?.dateKey, entry?.amount, entry?.note];
+    const cleanNote = String(shortNote || '').trim();
+    const labelText = cleanNote
+      ? `- Received (${dateKey} · ${cleanNote}):`
+      : `- Received (${dateKey}):`;
     summaryRows.push({
-      label: `- Received (${dateKey}):`,
+      label: labelText,
       value: `-${fmtRs(totalAmt)}`,
       bold: true,
       color: C.emerald,
@@ -313,18 +320,31 @@ export function buildOwnerBillPdf(billData, options = {}) {
     });
   }
 
+  const baqaya = Number(billData.grandTotalBaqaya || 0);
+  const netLabel = baqaya < 0 ? '= NET ADVANCE' : '= NET PAYABLE';
+  const netValOnly = fmtRs(baqaya);
+  const netFullRight = billData.lakhCroreText
+    ? `(${billData.lakhCroreText}) ${netValOnly}`
+    : netValOnly;
+
+  const boxW = isA5 ? Math.min(92, contentW * 0.68) : 96;
+  const boxX = pageW - marginX - boxW;
+  const notesW = Math.max(36, boxX - marginX - 6);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(isA5 ? 8.2 : 9.4);
+  const needsTwoLineNetBanner =
+    Boolean(billData.lakhCroreText) &&
+    doc.getTextWidth(netLabel) + doc.getTextWidth(netFullRight) + 10 > boxW;
+
   const rowH = isA5 ? 5 : 5.8;
-  const bannerH = isA5 ? 8.5 : 10;
+  const bannerH = needsTwoLineNetBanner ? (isA5 ? 11.5 : 13) : isA5 ? 8.5 : 10;
   const boxH = summaryRows.length * rowH + 5 + bannerH;
 
   if (afterTableY + boxH > pageH - 8) {
     doc.addPage();
     afterTableY = isA5 ? 10 : 12;
   }
-
-  const boxW = isA5 ? Math.min(78, contentW * 0.62) : 88;
-  const boxX = pageW - marginX - boxW;
-  const notesW = Math.max(36, boxX - marginX - 6);
 
   // Left side: Note + Prepared By
   let leftFootY = afterTableY + 1;
@@ -362,28 +382,40 @@ export function buildOwnerBillPdf(billData, options = {}) {
       doc.line(boxX + 3, sy - 3.2, boxX + boxW - 3, sy - 3.2);
     }
     doc.setFont('helvetica', r.bold ? 'bold' : 'normal');
-    doc.setFontSize(isA5 ? 8 : 9);
+    doc.setFontSize(isA5 ? 7.8 : 8.8);
     doc.setTextColor(...(r.color || C.slate));
-    doc.text(r.label, boxX + 3.5, sy);
+    const valW = doc.getTextWidth(r.value);
+    const maxLblW = Math.max(20, boxW - valW - 10);
+    let safeLabel = r.label;
+    while (safeLabel.length > 8 && doc.getTextWidth(safeLabel) > maxLblW) {
+      safeLabel = `${safeLabel.slice(0, -4)}...`;
+    }
+    doc.text(safeLabel, boxX + 3.5, sy);
     doc.text(r.value, boxX + boxW - 3.5, sy, { align: 'right' });
     sy += rowH;
   }
 
   // Bottom Net Payable Banner
-  const baqaya = Number(billData.grandTotalBaqaya || 0);
   const bannerY = afterTableY + boxH - bannerH;
   doc.setFillColor(...C.ink);
   doc.roundedRect(boxX, bannerY, boxW, bannerH, 1.5, 1.5, 'F');
   doc.rect(boxX, bannerY, boxW, 2, 'F'); // square off top corners so it meets box cleanly
   doc.setTextColor(...C.white);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isA5 ? 8.2 : 9.4);
-  const netLabel = baqaya < 0 ? '= NET ADVANCE' : '= NET PAYABLE';
-  doc.text(netLabel, boxX + 3.5, bannerY + (isA5 ? 5.6 : 6.5));
-  const amountStr = billData.lakhCroreText
-    ? `(${billData.lakhCroreText}) ${fmtRs(baqaya)}`
-    : fmtRs(baqaya);
-  doc.text(amountStr, boxX + boxW - 3.5, bannerY + (isA5 ? 5.6 : 6.5), { align: 'right' });
+  if (needsTwoLineNetBanner) {
+    doc.setFontSize(isA5 ? 8.2 : 9.4);
+    doc.text(netLabel, boxX + 3.5, bannerY + (isA5 ? 5 : 5.6));
+    doc.text(netValOnly, boxX + boxW - 3.5, bannerY + (isA5 ? 5 : 5.6), { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(isA5 ? 7 : 7.8);
+    doc.text(`(${billData.lakhCroreText})`, boxX + boxW - 3.5, bannerY + (isA5 ? 9.2 : 10.5), {
+      align: 'right',
+    });
+  } else {
+    doc.setFontSize(isA5 ? 8.2 : 9.4);
+    doc.text(netLabel, boxX + 3.5, bannerY + (isA5 ? 5.6 : 6.5));
+    doc.text(netFullRight, boxX + boxW - 3.5, bannerY + (isA5 ? 5.6 : 6.5), { align: 'right' });
+  }
 
   return doc;
 }

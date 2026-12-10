@@ -95,26 +95,9 @@ export default function BusinessOwnerSwitcher({ compact = false }) {
   return (
     <>
       {compact ? (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            flexWrap: 'wrap',
-            flex: '1 1 auto',
-          }}
-        >
+        <div className="ghausia-switcher-compact">
           <select
-            className="form-select"
-            style={{
-              minWidth: 200,
-              flex: '1 1 220px',
-              maxWidth: 400,
-              fontWeight: 600,
-              borderRadius: 10,
-              border: '1px solid var(--border)',
-              background: 'var(--primary-bg, #f8fafc)',
-            }}
+            className="form-select ghausia-switcher-select"
             value={compactSelectValue}
             onChange={(event) => {
               const next = event.target.value;
@@ -132,20 +115,17 @@ export default function BusinessOwnerSwitcher({ compact = false }) {
             ))}
           </select>
           <button
-            className="btn btn-ghost"
+            className="btn btn-ghost ghausia-switcher-btn ghausia-switcher-btn--new"
             type="button"
             onClick={() => setModalOpen(true)}
-            style={{
-              border: '1px solid var(--border)',
-              background: 'var(--card-bg, #fff)',
-              fontWeight: 600,
-              whiteSpace: 'nowrap',
-            }}
+            title="Add new workspace"
+            aria-label="New workspace"
           >
-            + New workspace
+            <span className="ghausia-desktop-inline">+ New workspace</span>
+            <span className="ghausia-mobile-inline">+ New</span>
           </button>
           <button
-            className="btn btn-danger"
+            className="btn btn-danger ghausia-switcher-btn ghausia-switcher-btn--remove"
             type="button"
             disabled={!canRemoveWorkspace || removeSaving}
             title={
@@ -153,14 +133,24 @@ export default function BusinessOwnerSwitcher({ compact = false }) {
                 ? 'Select a single workspace to remove it'
                 : 'Remove this workspace'
             }
+            aria-label={
+              !canRemoveWorkspace
+                ? 'Select a single workspace to remove it'
+                : 'Remove this workspace'
+            }
             onClick={() => openRemoveModal()}
             style={{
-              fontWeight: 600,
-              whiteSpace: 'nowrap',
-              opacity: canRemoveWorkspace ? 1 : 0.5,
+              opacity: canRemoveWorkspace ? 1 : 0.48,
             }}
           >
-            Remove workspace
+            <span className="ghausia-desktop-inline">Remove workspace</span>
+            <span className="ghausia-mobile-inline" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
+                <polyline points="3 6 5 6 21 6" />
+                <path d="M19 6l-1 14H6L5 6" />
+                <path d="M10 11v6M14 11v6M9 6V4h6v2" />
+              </svg>
+            </span>
           </button>
         </div>
       ) : (

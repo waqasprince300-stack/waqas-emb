@@ -14,10 +14,11 @@ function formatVoiceDuration(sec) {
 function pickAudioRecorderMimeType() {
   if (typeof window === 'undefined' || typeof window.MediaRecorder === 'undefined') return '';
   const candidates = [
+    'audio/mp4;codecs=mp4a.40.2',
+    'audio/mp4',
     'audio/webm;codecs=opus',
     'audio/webm',
     'audio/ogg;codecs=opus',
-    'audio/mp4',
   ];
   for (const type of candidates) {
     try {

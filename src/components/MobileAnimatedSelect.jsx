@@ -29,11 +29,14 @@ export default function MobileAnimatedSelect({
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  // Lock body scroll when open
+  // Lock body scroll when open (preserve any pre-existing outer modal lock)
   useEffect(() => {
     if (isOpen) {
+      const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
-      return () => { document.body.style.overflow = ''; };
+      return () => {
+        document.body.style.overflow = prevOverflow;
+      };
     }
   }, [isOpen]);
 
@@ -86,7 +89,7 @@ export default function MobileAnimatedSelect({
       >
         <div style={{ display: 'flex', alignItems: 'center', overflow: 'hidden' }}>
           {label && <span className="party-picker-label">{label}</span>}
-          <span className={`party-picker-value${!selectedOption ? ' placeholder' : ''}`}>
+          <span className={`party-picker-value${!selectedOption && (!value || value === 'All') ? ' placeholder' : ''}`}>
             {displayText}
           </span>
         </div>

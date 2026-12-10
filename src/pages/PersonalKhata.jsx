@@ -20,6 +20,7 @@ import {
 import Swal from 'sweetalert2';
 import {
   loadKhataState,
+  peekAnonymousKhataState,
   saveKhataState,
   newId,
   nowIso,
@@ -385,21 +386,13 @@ export default function PersonalKhata({ standalone = false } = {}) {
       };
     }
 
-    // Clean up any legacy anonymous cache keys when logged in, so they never resurrect or leak
-    try {
-      localStorage.removeItem('ghausia_personal_khata_v1');
-      localStorage.removeItem('ghausia_personal_khata_v2');
-    } catch {
-      /* ignore */
-    }
-
     // Logged-in: show the cached ledger instantly (no blocking spinner), then reconcile with server
     const cached = loadKhataState(khataStorageScope);
     if (cached) {
       void applyState(cached);
     }
 
-        // Logged-in Personal Khata: server is the single source of truth, but don't overwrite if local changes are pending!
+    // Logged-in Personal Khata: server is the single source of truth, but don't overwrite if local changes are pending!
     (async () => {
       try {
         setSyncStatus('saving');
@@ -421,9 +414,24 @@ export default function PersonalKhata({ standalone = false } = {}) {
         }
         const remote = await apiService.getPersonalKhata();
         if (cancelled) return;
-        const state = normalizeKhataState(remote);
+        let state = normalizeKhataState(remote);
+        // Preserve anonymous device data if the server ledger for this account is empty
+        const anonLocal = peekAnonymousKhataState();
+        if (
+          anonLocal &&
+          state.contacts.length === 0 &&
+          state.entries.length === 0
+        ) {
+          state = normalizeKhataState(anonLocal);
+          const compressedMerged = await compressState(state);
+          await apiService.savePersonalKhata(compressedMerged);
+        }
         try {
           saveKhataState(state, khataStorageScope);
+          if (!anonLocal || (state.contacts.length > 0 || state.entries.length > 0)) {
+            localStorage.removeItem('ghausia_personal_khata_v1');
+            localStorage.removeItem('ghausia_personal_khata_v2');
+          }
         } catch {
           /* ignore */
         }
@@ -1019,8 +1027,8 @@ export default function PersonalKhata({ standalone = false } = {}) {
             gap: 10,
             flexWrap: 'wrap',
             padding: '10px 14px',
-            background: 'var(--text-primary, #1e293b)',
-            color: 'var(--card-bg, #ffffff)',
+            background: '#1e293b',
+            color: '#ffffff',
           }}
         >
           <span style={{ fontWeight: 800, fontSize: 14 }}>{pdfPreviewTitle}</span>
@@ -1031,7 +1039,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
               style={{
                 border: 'none',
                 background: 'rgba(255,255,255,0.18)',
-                color: 'var(--card-bg, #ffffff)',
+                color: '#ffffff',
                 borderRadius: 10,
                 padding: '8px 12px',
                 fontWeight: 700,
@@ -1047,7 +1055,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
               style={{
                 border: 'none',
                 background: 'rgba(255,255,255,0.22)',
-                color: 'var(--card-bg, #ffffff)',
+                color: '#ffffff',
                 borderRadius: 10,
                 padding: '8px 14px',
                 fontWeight: 700,
@@ -1133,7 +1141,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
                     borderRadius: 12,
                     padding: 10,
                     cursor: 'pointer',
-                    color: 'var(--card-bg, #ffffff)',
+                    color: '#ffffff',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -1154,7 +1162,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
                     borderRadius: 12,
                     padding: 10,
                     cursor: 'pointer',
-                    color: 'var(--card-bg, #ffffff)',
+                    color: '#ffffff',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -1180,7 +1188,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
                     borderRadius: 12,
                     padding: 10,
                     cursor: 'pointer',
-                    color: 'var(--card-bg, #ffffff)',
+                    color: '#ffffff',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -1400,7 +1408,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
                   borderRadius: 999,
                   border: 'none',
                   background: 'rgba(255,255,255,0.95)',
-                  color: 'var(--text-primary, #0f172a)',
+                  color: '#0f172a',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
@@ -2184,7 +2192,7 @@ function EntryOverlay({
                 borderRadius: 999,
                 border: 'none',
                 background: 'rgba(15,23,42,0.65)',
-                color: 'var(--card-bg, #ffffff)',
+                color: '#ffffff',
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',

@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 function titleCaseStatus(s) {
@@ -29,21 +29,29 @@ export default function LotStatusSelect({
   const menuRef = useRef(null);
   const listId = useId();
 
-  const close = () => {
+  const close = useCallback(() => {
     setOpen(false);
     setMenuPos(null);
-  };
+  }, []);
 
-  const placeMenu = () => {
+  const placeMenu = useCallback(() => {
     const el = wrapRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    const width = Math.max(r.width, 168);
+    const estHeight = Math.min(280, Math.max(88, options.length * 36 + 12));
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const openUpward = r.bottom + 4 + estHeight > vh - 8 && r.top - 4 > estHeight;
+    const rawTop = openUpward ? r.top - estHeight - 4 : r.bottom + 4;
+    const top = Math.max(8, Math.min(rawTop, vh - estHeight - 8));
+    const left = Math.max(8, Math.min(r.left, vw - width - 8));
     setMenuPos({
-      top: r.bottom + 4,
-      left: r.left,
-      width: Math.max(r.width, 168),
+      top,
+      left,
+      width,
     });
-  };
+  }, [options.length]);
 
   const toggle = () => {
     if (disabled) return;
@@ -77,7 +85,7 @@ export default function LotStatusSelect({
       window.removeEventListener('scroll', onReposition, true);
       window.removeEventListener('resize', onReposition);
     };
-  }, [open]);
+  }, [open, close, placeMenu]);
 
   return (
     <>

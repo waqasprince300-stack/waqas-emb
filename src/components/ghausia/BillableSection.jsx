@@ -4,10 +4,18 @@ import { PaginationFooter } from '../UI';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { getBusinessBillAmount } from '../../utils/partyBillPrivacy';
 import { formatLakhCrore } from '../../utils/numberToWords';
+import { workspaceDisplayTitleForLot } from '../../utils/businessWorkspace';
 
 export default function BillableSection({
   billable,
   billableTotal,
+  viewAllWorkspaces = false,
+  businessOwners = [],
+  billableWorkspaceSummaries = [],
+  billableWorkspaceFilter = 'all',
+  setBillableWorkspaceFilter = null,
+  activeBillBtnLabel = '',
+  activeHistoryBtnLabel = '',
   billableCollapsed,
   setBillableCollapsed,
   billableSearch,
@@ -33,66 +41,64 @@ export default function BillableSection({
   onOpenBillHistory,
 }) {
   const sectionTopRef = useRef(null);
+  const allWorkspacesCount = (billableWorkspaceSummaries || []).reduce(
+    (sum, ws) => sum + Number(ws.count || 0),
+    0
+  );
+  const allWorkspacesTotal = (billableWorkspaceSummaries || []).reduce(
+    (sum, ws) => sum + Number(ws.total || 0),
+    0
+  );
+  const allTotalLabel =
+    allWorkspacesCount > 0
+      ? formatLakhCrore(allWorkspacesTotal) || `Rs ${allWorkspacesTotal.toLocaleString()}`
+      : 'Rs 0';
+  const selectedWsSummary =
+    billableWorkspaceFilter !== 'all'
+      ? (billableWorkspaceSummaries || []).find(
+          (w) => String(w.oid) === String(billableWorkspaceFilter)
+        )
+      : null;
+
+  const renderToggleBtn = (extraClass = '') =>
+    billable.length > 0 ? (
+      <button
+        type="button"
+        className={`billable-toggle-btn ${extraClass}`.trim()}
+        onClick={() => setBillableCollapsed((v) => !v)}
+        title={billableCollapsed ? 'Show billable lots' : 'Hide billable lots'}
+      >
+        {billableCollapsed ? 'Show' : 'Hide'}
+      </button>
+    ) : null;
 
   return (
     <div ref={sectionTopRef} className="card" style={{ marginBottom: 22 }}>
-      <div
-        className="card-header"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-          flexWrap: 'wrap',
-          padding: '12px 16px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span className="card-title" style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>
-            Billable lots to Owner
-            {billable.length > 0 && (
-              <span
-                style={{
-                  marginLeft: 8,
-                  fontSize: 12,
-                  fontWeight: 700,
-                  padding: '2px 8px',
-                  borderRadius: 6,
-                  background: 'rgba(59, 130, 246, 0.15)',
-                  color: '#60a5fa',
-                  border: '1px solid rgba(59, 130, 246, 0.3)',
-                }}
-              >
-                {billable.length}
+      <div className="card-header billable-card-header">
+        <div className="billable-header-info">
+          <div className="billable-title-top">
+            <div className="billable-title-left">
+              <span className="card-title billable-card-title">
+                Billable lots to Owner
+                {(billable.length > 0 || selectedWsSummary) && (
+                  <span
+                    className={`billable-count-badge${billable.length === 0 ? ' billable-count-badge--zero' : ''}`}
+                  >
+                    {billable.length}
+                  </span>
+                )}
               </span>
-            )}
-          </span>
+            </div>
+            {renderToggleBtn('billable-toggle-mobile')}
+          </div>
           {billable.length > 0 && (
-            <span
-              style={{
-                fontSize: 13,
-                fontWeight: 700,
-                color: 'var(--text-secondary)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              <span>·</span>
-              <span>Total: <strong style={{ color: 'var(--text-primary)' }}>Rs {billableTotal.toLocaleString()}</strong></span>
+            <span className="billable-total-row">
+              <span className="billable-total-sep" aria-hidden="true">·</span>
+              <span>
+                Total: <strong style={{ color: 'var(--text-primary)' }}>Rs {billableTotal.toLocaleString()}</strong>
+              </span>
               {formatLakhCrore(billableTotal) && (
-                <span
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    padding: '1.5px 6px',
-                    borderRadius: 6,
-                    background: 'var(--primary-bg, rgba(255, 255, 255, 0.08))',
-                    color: 'var(--text-secondary, #c2b6b1)',
-                    border: '1px solid var(--border)',
-                    letterSpacing: '0.01em',
-                  }}
-                >
+                <span className="billable-lakh-badge">
                   {formatLakhCrore(billableTotal)}
                 </span>
               )}
@@ -100,91 +106,73 @@ export default function BillableSection({
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'nowrap', flexShrink: 0 }}>
+        <div className="billable-header-actions">
           {onOpenBillHistory && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="billable-action-btn billable-action-btn--history"
               onClick={onOpenBillHistory}
-              title="Pichle banaye gaye bills dekhein"
-              style={{
-                background: 'rgba(255, 255, 255, 0.05)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
-                fontWeight: 600,
-                fontSize: 12,
-                padding: '5px 12px',
-                borderRadius: 6,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
-              }}
+              title={activeHistoryBtnLabel || 'Pichle banaye gaye bills dekhein'}
             >
-              <span>📋</span>
-              <span>Bill History</span>
+              <span aria-hidden="true">📋</span>
+              <span className="billable-history-label-desktop">
+                {activeHistoryBtnLabel || 'Bill History'}
+              </span>
+              <span className="billable-history-label-mobile">
+                {selectedWsSummary ? 'History' : 'Bill History'}
+              </span>
             </button>
           )}
           {onOpenBillModal && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="billable-action-btn billable-action-btn--primary"
               onClick={onOpenBillModal}
-              title="Is workspace ki billable lots ka bill banayein"
-              style={{
-                background: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
-                border: '1px solid #3b82f6',
-                color: '#ffffff',
-                fontWeight: 700,
-                fontSize: 12.5,
-                padding: '6px 14px',
-                borderRadius: 6,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                boxShadow: '0 2px 10px rgba(37, 99, 235, 0.35)',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
-              }}
+              title={activeBillBtnLabel || 'Is workspace ki billable lots ka bill banayein'}
             >
-              <span>🧾</span>
-              <span>{billable.length > 0 ? `Bill Banayein (${billable.length})` : 'Naya Bill Banayein'}</span>
+              <span aria-hidden="true">🧾</span>
+              <span className="billable-btn-text-ellipsis">
+                {activeBillBtnLabel || (billable.length > 0 ? `Bill Banayein (${billable.length})` : 'Naya Bill Banayein')}
+              </span>
             </button>
           )}
-          {billable.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setBillableCollapsed((v) => !v)}
-              title={billableCollapsed ? 'Show billable lots' : 'Hide billable lots'}
-              style={{
-                background: 'transparent',
-                border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
-                fontSize: 12,
-                fontWeight: 600,
-                width: 64,
-                minWidth: 64,
-                height: 31,
-                padding: '0 8px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                textAlign: 'center',
-                boxSizing: 'border-box',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
-                cursor: 'pointer',
-              }}
-            >
-              {billableCollapsed ? 'Show' : 'Hide'}
-            </button>
-          )}
+          {renderToggleBtn('billable-toggle-desktop')}
         </div>
       </div>
+      {viewAllWorkspaces && billableWorkspaceSummaries.length > 1 && setBillableWorkspaceFilter && (
+        <div
+          className={`billable-ws-bar${billable.length === 0 || billableCollapsed ? ' billable-ws-bar--flush' : ''}`}
+        >
+          <span className="billable-ws-bar-label">Workspaces:</span>
+          <div className="billable-ws-pills">
+            <button
+              type="button"
+              className={`billable-ws-pill${billableWorkspaceFilter === 'all' ? ' billable-ws-pill--active' : ''}`}
+              onClick={() => setBillableWorkspaceFilter('all')}
+            >
+              All ({allWorkspacesCount} · {allTotalLabel})
+            </button>
+            {billableWorkspaceSummaries.map((ws) => {
+              const isActive = String(billableWorkspaceFilter) === String(ws.oid);
+              const hasLots = ws.count > 0;
+              return (
+                <button
+                  key={ws.oid}
+                  type="button"
+                  className={`billable-ws-pill${isActive ? ' billable-ws-pill--active' : ''}${!hasLots && !isActive ? ' billable-ws-pill--zero' : ''}`}
+                  onClick={() => setBillableWorkspaceFilter(isActive ? 'all' : ws.oid)}
+                >
+                  {ws.name} ({ws.count}
+                  {hasLots
+                    ? ` · ${formatLakhCrore(ws.total) || `Rs ${Number(ws.total || 0).toLocaleString()}`}`
+                    : ''}
+                  )
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {billable.length > 0 && !billableCollapsed && (
         <div style={{ padding: '12px 16px' }}>
           <div
@@ -202,17 +190,18 @@ export default function BillableSection({
             </div>
             <input
               type="text"
+              className="form-input"
               value={billableSearch}
               onChange={(e) => setBillableSearch(e.target.value)}
               placeholder="Search lot, design, party…"
               style={{
-                fontSize: 12.5,
                 padding: '6px 12px',
                 borderRadius: 8,
                 border: '1px solid var(--border)',
                 background: 'var(--body-bg)',
                 color: 'var(--text-primary)',
                 minWidth: 180,
+                width: 'auto',
                 flex: '0 1 240px',
               }}
             />
@@ -296,6 +285,23 @@ export default function BillableSection({
                             }}
                           >
                             Rework
+                          </span>
+                        )}
+                        {viewAllWorkspaces && businessOwners.length > 1 && (
+                          <span
+                            title="Business Workspace"
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              padding: '2px 7px',
+                              background: 'rgba(14, 165, 233, 0.12)',
+                              color: '#38bdf8',
+                              border: '1px solid rgba(14, 165, 233, 0.28)',
+                              borderRadius: 5,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {workspaceDisplayTitleForLot(l, businessOwners) || 'Workspace'}
                           </span>
                         )}
                       </div>

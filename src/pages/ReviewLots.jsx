@@ -1,10 +1,10 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import LazyReceiptThumb from '../components/receipt/LazyReceiptThumb';
 import { NoteReadOnlyBox, VoiceNotePlayerPill } from '../components/voice/VoiceNoteControl';
 import Swal from 'sweetalert2';
 import { useApp } from '../context/AppContext';
-import { Modal, FormGroup, EmptyState, SearchBar } from '../components/UI';
+import { Modal, FormGroup, EmptyState, SearchBar, PaginationFooter } from '../components/UI';
 import Loader from '../components/Loader';
 import LoaderDashboard from '../components/LoaderDashboard';
 import {
@@ -16,28 +16,19 @@ import { getAdminLedgerOrBusinessBill } from '../utils/partyBillPrivacy';
 
 import {
   paymentMatchesLot,
+  ownerSettledAmountForLot,
 } from '../utils/lotKeyHelpers';
 import useDebounce from '../hooks/useDebounce';
 
 function hasOwnerReceivedForLot(lot, payments) {
-  if (!lot || !Array.isArray(payments)) return false;
+  if (!lot) return false;
+  if (lot.ownerBillId || lot.billedInBillNo) return true;
+  if (!Array.isArray(payments)) return false;
   return payments.some(
     (p) =>
       String(p.party || '').trim().toLowerCase() === 'owner' &&
       paymentMatchesLot(p, lot)
   );
-}
-
-function settledOwnerAmountForLot(lot, payments) {
-  if (!lot || !Array.isArray(payments)) return 0;
-  return payments
-    .filter(
-      (p) =>
-        p.type === 'Paid' &&
-        String(p.party || '').trim().toLowerCase() === 'owner' &&
-        paymentMatchesLot(p, lot)
-    )
-    .reduce((sum, p) => sum + Number(p.amount || 0), 0);
 }
 
 function pendingRevisionIsReal(pe) {
@@ -92,30 +83,43 @@ export default function ReviewLots() {
     rejectLotCompletion,
     refreshData,
     initialDataLoading,
-    markNotificationsReadByContext,
   } = useApp();
 
+  const PAGE_SIZE = 15;
   const [search, setSearch] = useState('');
   const [searchField, setSearchField] = useState('all');
+  const [page, setPage] = useState(1);
+  const listTopRef = useRef(null);
   const [busyId, setBusyId] = useState(null);
   const [rejectModal, setRejectModal] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
   const [receiptPreview, setReceiptPreview] = useState(null);
 
-  useEffect(() => {
-    if (markNotificationsReadByContext) {
-      markNotificationsReadByContext({ category: 'review_lots' });
-    }
-  }, [markNotificationsReadByContext]);
-
-
   const businessName = (bizId) =>
     businessOwners.find((b) => String(b.id ?? b._id) === String(bizId || ''))?.name || '—';
 
-  const partyName = (pid, fallback) =>
-    parties.find((p) => String(p.id) === String(pid || ''))?.name || fallback || '—';
+  const partyNameById = useMemo(() => {
+    const map = new Map();
+    for (const p of parties) {
+      const pid = String(p?.id ?? p?._id ?? '').trim();
+      if (pid && !map.has(pid)) map.set(pid, p.name);
+    }
+    return map;
+  }, [parties]);
+
+  const partyName = useCallback(
+    (pid, fallback) => {
+      const key = String(pid || '').trim();
+      return (key && partyNameById.get(key)) || fallback || '—';
+    },
+    [partyNameById]
+  );
 
   const debouncedSearch = useDebounce(search, 300);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, searchField]);
 
   const pendingLots = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
@@ -129,7 +133,7 @@ export default function ReviewLots() {
       if (!q) return true;
       const lotNo = String(l.lotNo || l.lotNumber || '').toLowerCase();
       const designNo = String(l.designNo || '').toLowerCase();
-      const party = String(l.partyName || parties.find(p => String(p.id) === String(l.partyId || ''))?.name || '').toLowerCase();
+      const party = String(l.partyName || partyNameById.get(String(l.partyId || '').trim()) || '').toLowerCase();
 
       let matchQ = true;
       if (searchField === 'all') {
@@ -150,7 +154,15 @@ export default function ReviewLots() {
       if (subB !== subA) return subB - subA;
       return comparePartyLedgerLots(a, b, reportingPartyEdits);
     });
-  }, [reportingLots, reportingPartyEdits, debouncedSearch, searchField, parties]);
+  }, [reportingLots, reportingPartyEdits, debouncedSearch, searchField, partyNameById]);
+
+  const totalPages = Math.max(1, Math.ceil(pendingLots.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * PAGE_SIZE;
+  const paginatedPendingLots = useMemo(
+    () => pendingLots.slice(pageStart, pageStart + PAGE_SIZE),
+    [pendingLots, pageStart]
+  );
 
   /** Deep link: /review-lots?lotId=… → focus that pending lot. */
   const deepLinkScrollTimerRef = useRef(null);
@@ -174,17 +186,11 @@ export default function ReviewLots() {
     if (!lotId || initialDataLoading) return;
     if (deepLinkAppliedRef.current === lotId) return;
 
-    const lot = reportingLots.find((l) => String(l.id) === lotId);
-    if (!lot) return;
-    if (
-      String(lot.status || '')
-        .toLowerCase()
-        .trim() !== 'pending approval'
-    )
-      return;
+    const idx = pendingLots.findIndex((l) => String(l.id) === lotId);
+    if (idx === -1) return;
 
     deepLinkAppliedRef.current = lotId;
-    setSearch(String(lot.lotNo || lot.lotNumber || '').trim());
+    setPage(Math.floor(idx / PAGE_SIZE) + 1);
     setHighlightLotId(lotId);
 
     const next = new URLSearchParams(searchParams);
@@ -196,14 +202,21 @@ export default function ReviewLots() {
     }
     deepLinkScrollTimerRef.current = setTimeout(() => {
       deepLinkScrollTimerRef.current = null;
-      const el = document.getElementById(`rl-lot-row-${lotId}`);
+      const rowEl = document.getElementById(`rl-lot-row-${lotId}`);
+      const cardEl = document.getElementById(`rl-lot-card-${lotId}`);
+      const el =
+        rowEl && rowEl.offsetParent !== null
+          ? rowEl
+          : cardEl && cardEl.offsetParent !== null
+            ? cardEl
+            : rowEl || cardEl;
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
         const scroller = el.closest('.table-scroll');
         if (scroller) scroller.scrollLeft = 0;
       }
     }, 250);
-  }, [searchParams, setSearchParams, reportingLots, initialDataLoading]);
+  }, [searchParams, setSearchParams, pendingLots, initialDataLoading]);
 
   const peBill = (lotId, lot) => {
     const pe = reportingPartyEdits[lotId] || {};
@@ -254,7 +267,8 @@ export default function ReviewLots() {
         
         if (customAmount == null || String(customAmount).trim() === '') return; // Cancelled second popup
         finalOwnerBillAmount = Number(customAmount);
-        const alreadySettled = settledOwnerAmountForLot(lot, reportingPayments);
+        const primaryOwnerId = String(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '');
+        const alreadySettled = ownerSettledAmountForLot(lot, reportingPayments, primaryOwnerId);
         if (finalOwnerBillAmount < alreadySettled) {
           const confirmLower = await Swal.fire({
             icon: 'warning',
@@ -446,7 +460,7 @@ export default function ReviewLots() {
         </div>
       </div>
 
-      <div className="toolbar pl-toolbar">
+      <div ref={listTopRef} className="toolbar pl-toolbar">
         <SearchBar 
           value={search} 
           onChange={setSearch} 
@@ -482,14 +496,14 @@ export default function ReviewLots() {
               </tr>
             </thead>
             <tbody>
-              {pendingLots.length === 0 ? (
+              {paginatedPendingLots.length === 0 ? (
                 <tr>
                   <td colSpan={11}>
                     <EmptyState message="No lots are waiting for review" />
                   </td>
                 </tr>
               ) : (
-                pendingLots.map((l) => {
+                paginatedPendingLots.map((l) => {
                   const pe = reportingPartyEdits[l.id] || {};
                   const submittedLabel = formatReviewSubmittedAt(l, pe);
                   return (
@@ -623,14 +637,14 @@ export default function ReviewLots() {
       </div>
 
       <div className="mobile-only-review-cards">
-        {pendingLots.length === 0 ? (
+        {paginatedPendingLots.length === 0 ? (
           <EmptyState message="No lots are waiting for review" />
         ) : (
-          pendingLots.map((l) => {
+          paginatedPendingLots.map((l) => {
             const pe = reportingPartyEdits[l.id] || {};
             const submittedLabel = formatReviewSubmittedAt(l, pe);
             return (
-              <div key={l.id} className="review-mobile-card modern-lot-card animate-fade-in" style={String(highlightLotId) === String(l.id) ? { outline: '2px solid var(--warning, #f59e0b)' } : undefined}>
+              <div key={l.id} id={`rl-lot-card-${l.id}`} className="review-mobile-card modern-lot-card animate-fade-in" style={String(highlightLotId) === String(l.id) ? { outline: '2px solid var(--warning, #f59e0b)' } : undefined}>
                 <div className="rl-mob-header">
                   <div className="rl-mob-lot-no">{l.lotNo || l.lotNumber}</div>
                   <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--danger, #dc2626)' }}>
@@ -749,6 +763,18 @@ export default function ReviewLots() {
           })
         )}
       </div>
+
+      {pendingLots.length > PAGE_SIZE && (
+        <PaginationFooter
+          currentPage={safePage}
+          totalPages={totalPages}
+          totalItems={pendingLots.length}
+          pageStart={pageStart}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+          scrollTargetRef={listTopRef}
+        />
+      )}
 
       {rejectModal && (
         <Modal

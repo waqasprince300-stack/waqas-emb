@@ -350,14 +350,6 @@ export default function PersonalKhataAccount() {
                   : 'Create Personal Khata account'}
             </button>
           </form>
-
-          <p style={{ marginTop: 16, fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>
-            <strong>Note:</strong> Server must support role{' '}
-            <code style={{ fontSize: 11 }}>personal_khata</code>, optional field{' '}
-            <code style={{ fontSize: 11 }}>phone</code>, and login with either{' '}
-            <code style={{ fontSize: 11 }}>email</code> or{' '}
-            <code style={{ fontSize: 11 }}>phone</code>. See README for API details.
-          </p>
         </>
       )}
     </AuthCard>

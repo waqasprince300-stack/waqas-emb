@@ -36,10 +36,10 @@
 
 /* ── Header (home) ── */
 .pk-header {
-  background: linear-gradient(145deg, var(--success, #14b8a6) 0%, var(--pk-brand) 42%, var(--pk-brand-deep) 100%);
+  background: linear-gradient(145deg, #0d9488 0%, #0f766e 45%, #115e59 100%);
   border-radius: 20px;
   padding: 18px 18px 16px;
-  color: var(--text-primary-inv, #fff);
+  color: #ffffff;
   box-shadow: 0 16px 40px rgba(13, 148, 136, 0.28);
   margin-bottom: 14px;
 }
@@ -68,7 +68,7 @@
 }
 
 .pk-header-sub a {
-  color: var(--text-primary-inv, #fff);
+  color: #ffffff;
   font-weight: 700;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -416,7 +416,7 @@
   bottom: 0;
   z-index: 55;
   padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
-  background: linear-gradient(180deg, transparent, rgba(240, 242, 245, 0.92) 30%, var(--primary-bg, #f0f2f5));
+  background: linear-gradient(180deg, transparent, var(--body-bg, #f0f2f5) 36%);
   display: flex;
   justify-content: center;
 }
@@ -470,10 +470,10 @@
 
 /* ── Contact detail hero ── */
 .pk-hero {
-  background: linear-gradient(145deg, #14b8a6 0%, var(--pk-brand) 42%, var(--pk-brand-deep) 100%);
+  background: linear-gradient(145deg, #0d9488 0%, #0f766e 45%, #115e59 100%);
   border-radius: 20px;
   padding: 16px 18px 18px;
-  color: var(--text-primary-inv, #fff);
+  color: #ffffff;
   margin-bottom: 14px;
   box-shadow: 0 16px 40px rgba(13, 148, 136, 0.28);
 }
@@ -484,7 +484,7 @@
   gap: 4px;
   background: rgba(255, 255, 255, 0.18);
   border: none;
-  color: var(--text-primary-inv, #fff);
+  color: #ffffff;
   cursor: pointer;
   padding: 6px 12px 6px 8px;
   border-radius: 999px;
@@ -535,7 +535,8 @@
   margin-top: 14px;
   padding: 14px 16px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.95);
+  background: var(--card-bg, rgba(255, 255, 255, 0.95));
+  border: 1px solid var(--border, transparent);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -705,10 +706,20 @@
   right: 0;
   bottom: 0;
   padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
-  background: linear-gradient(180deg, transparent, var(--bg, #f0f2f5) 35%);
+  background: linear-gradient(180deg, transparent, var(--body-bg, #f0f2f5) 36%);
   display: flex;
   justify-content: center;
   z-index: 50;
+}
+
+body:has(.marquee-container) .pk-home-bar,
+body:has(.marquee-container) .pk-bottom {
+  bottom: 42px;
+}
+
+body:has(.marquee-container) .pk-app,
+body:has(.marquee-container) .pk-wrap {
+  padding-bottom: 144px;
 }
 
 .pk-bottom-inner {

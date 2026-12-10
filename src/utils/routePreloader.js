@@ -12,7 +12,8 @@ const routeLoaders = {
   '/personal-khata': () => import('../pages/PersonalKhata'),
   '/users': () => import('../pages/UserApprovals'),
   '/super-admin/pending-admins': () => import('../pages/SuperAdminApprovals'),
-  '/upgrade': () => import('../pages/UpgradeAccount'),
+  '/personal-khata/upgrade': () => import('../pages/UpgradeAccount'),
+  '/personal-khata/shared': () => import('../pages/PersonalKhataShared'),
 };
 
 const preloadedSet = new Set();
@@ -24,7 +25,7 @@ const preloadedSet = new Set();
  */
 export function preloadRoute(path) {
   if (!path || typeof path !== 'string') return;
-  
+
   // Extract path without query parameters or hash
   const cleanPath = path.split('?')[0].split('#')[0];
   const loader = routeLoaders[cleanPath];
@@ -39,10 +40,24 @@ export function preloadRoute(path) {
 }
 
 /**
- * Preload core application routes during browser idle time so transitions feel instantaneous.
+ * Preload role-appropriate application routes during browser idle time so tab switches feel instantaneous.
  */
-export function preloadCoreRoutes() {
-  const corePaths = ['/ghausia', '/party-ledger', '/payments', '/parties', '/personal-khata'];
+export function preloadCoreRoutes(role = '') {
+  const corePaths =
+    role === 'super_admin'
+      ? ['/super-admin/pending-admins', '/personal-khata']
+      : role === 'party'
+        ? ['/party-ledger', '/payments', '/rate-calculations', '/personal-khata']
+        : [
+            '/ghausia',
+            '/party-ledger',
+            '/payments',
+            '/parties',
+            '/review-lots',
+            '/rate-calculations',
+            '/users',
+            '/personal-khata',
+          ];
 
   const schedulePreload = () => {
     let index = 0;

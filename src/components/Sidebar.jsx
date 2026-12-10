@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { useApp } from '../context/AppContext';
+import { useApp, useAppStatus } from '../context/AppContext';
 import { Modal } from './UI';
 import { countPendingBillRevisionRequests } from '../utils/partyLedgerNotifications';
 import { preloadRoute } from '../utils/routePreloader';
@@ -202,7 +202,8 @@ const navItems = [
 
 export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
   const { user, isAdmin, isSuperAdmin, logout, isParty } = useAuth();
-  const { reportingLots, reportingPartyEdits, notificationUnreadCount, notifications } = useApp();
+  const { reportingLots, reportingPartyEdits } = useApp();
+  const { notificationUnreadCount, notifications } = useAppStatus();
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [isInstallable, setIsInstallable] = useState(false);
@@ -354,7 +355,7 @@ export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
                 color: isActive ? 'var(--sidebar-active, #ffffff)' : 'var(--text-muted, #94a3b8)',
                 background: isActive ? 'var(--sidebar-active-bg, rgba(59,130,246,0.18))' : 'transparent',
                 backdropFilter: isActive ? 'blur(8px)' : 'none',
-                transition: 'all 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+                transition: 'background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease',
                 borderLeft: isActive ? '3px solid var(--sidebar-active, #3b82f6)' : '3px solid transparent',
                 transform: 'translateZ(0)',
               })}
@@ -369,7 +370,7 @@ export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
                   style={{
                     marginLeft: 'auto',
                     background: 'var(--danger, #ef4444)',
-                    color: 'var(--card-bg, #ffffff)',
+                    color: 'var(--on-danger-text, #ffffff)',
                     fontSize: 12,
                     fontWeight: 800,
                     height: 22,
@@ -391,7 +392,7 @@ export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
                   style={{
                     marginLeft: 'auto',
                     background: 'var(--warning, #f59e0b)',
-                    color: 'var(--card-bg, #ffffff)',
+                    color: 'var(--on-warning-text, #ffffff)',
                     fontSize: 12,
                     fontWeight: 800,
                     height: 22,
@@ -413,7 +414,7 @@ export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
                   style={{
                     marginLeft: 'auto',
                     background: 'var(--danger, #ef4444)',
-                    color: 'var(--card-bg, #ffffff)',
+                    color: 'var(--on-danger-text, #ffffff)',
                     fontSize: 12,
                     fontWeight: 800,
                     height: 22,
@@ -444,7 +445,7 @@ export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
         >
           {user && (
             <div style={{ marginBottom: 12 }}>
-              <div style={{ color: 'var(--border, #e2e8f0)', fontSize: 12, fontWeight: 700 }}>{user.name}</div>
+              <div style={{ color: '#f8fafc', fontSize: 12, fontWeight: 700 }}>{user.name}</div>
               {user.email ? (
                 <div
                   style={{
@@ -492,7 +493,7 @@ export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
                     borderRadius: 8,
                     background: 'var(--primary, #3b82f6)',
                     border: 'none',
-                    color: 'var(--card-bg, #ffffff)',
+                    color: 'var(--primary-text, #ffffff)',
                     fontWeight: 600,
                     cursor: 'pointer',
                     fontSize: 13,

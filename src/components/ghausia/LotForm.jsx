@@ -189,6 +189,8 @@ function LotForm({
   initialPartyEdit = null,
   initialDupattaPartyEdit = null,
   linkedDupattaStatus = '',
+  linkedDupattaBilledBillNo = null,
+  linkedMainBilledBillNo = null,
   onSave,
   onClose,
   parties,
@@ -200,6 +202,12 @@ function LotForm({
   onSeparateBill,
 }) {
   const { patchLotVoiceNotes } = useApp();
+  const isLockedInOwnerBill = Boolean(initial && (initial.billedInBillNo || initial.ownerBillId));
+  const isLinkedDupattaLockedInBill = Boolean(linkedDupattaBilledBillNo);
+  const isLinkedMainLockedInBill = Boolean(linkedMainBilledBillNo);
+  const ownerBillLockLabel = initial?.billedInBillNo
+    ? `Owner Bill #${initial.billedInBillNo}${initial.billedInBookNo ? ` (Book ${initial.billedInBookNo})` : ''}`
+    : 'a finalized Owner Bill';
   const rawInitialStatus = String(initial?.status || '').toLowerCase().trim();
   const isAdminNoteLocked = Boolean(
     initial && (rawInitialStatus === 'completed' || rawInitialStatus === 'received back')
@@ -348,6 +356,7 @@ function LotForm({
   const isNewLot = !initial;
   const [moveToBusinessOwnerId, setMoveToBusinessOwnerId] = useState('');
   const [lotCreationMode, setLotCreationMode] = useState('single');
+  const [mergedDupattaAmount, setMergedDupattaAmount] = useState(0);
   const [manualLotNumbersRaw, setManualLotNumbersRaw] = useState('');
   const [bulkCount, setBulkCount] = useState(5);
 
@@ -607,7 +616,7 @@ function LotForm({
       itemType: finalType,
       quantity: quantityValue,
       pieces: quantityValue,
-      rate: 0,
+      rate: Number(form.rate ?? initial?.rate ?? 0),
       billAmount: Number(form.billAmount || 0),
       unit: form.unit || 'pieces',
       partyId,
@@ -638,7 +647,7 @@ function LotForm({
       }
       await onSave({
         ...basePayload,
-        status: 'pending',
+        status: partyId ? (form.status || 'pending') : 'pending',
         bulkLotNumbers,
       });
       return;
@@ -1055,31 +1064,69 @@ function LotForm({
     >
       {compactToolbar}
 
+      {(isLockedInOwnerBill || isLinkedDupattaLockedInBill || isLinkedMainLockedInBill) && (
+        <div
+          style={{
+            marginBottom: 12,
+            padding: '8px 12px',
+            borderRadius: 8,
+            background: 'rgba(37, 99, 235, 0.1)',
+            border: '1px solid rgba(59, 130, 246, 0.35)',
+            color: 'var(--text-primary)',
+            fontSize: 12,
+            lineHeight: 1.45,
+          }}
+        >
+          {isLockedInOwnerBill ? (
+            <span>
+              🧾 Yeh lot <strong>{ownerBillLockLabel}</strong> mein finalized hai — Status, Workspace, aur Owner Bill Amount locked hain. Tabdeeli ke liye mutaliqa Owner Bill edit karein.
+            </span>
+          ) : isLinkedDupattaLockedInBill ? (
+            <span>
+              🧾 Linked Dupatta <strong>Owner Bill #{linkedDupattaBilledBillNo}</strong> mein finalized hai — Dupatta Owner Bill, Suit Type downgrade, aur Workspace transfer locked hain.
+            </span>
+          ) : (
+            <span>
+              🧾 Linked Main Lot <strong>Owner Bill #{linkedMainBilledBillNo}</strong> mein finalized hai — Combined/Separate billing aur Workspace transfer locked hain.
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Suit Type & Rework Controls + Transfer Workspace */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
         {(!initial || initial.suitComponent !== 'dupatta') && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-            {['2-piece', '3-piece', 'dupatta-only'].map(type => (
-              <button
-                key={type}
-                type="button"
-                onClick={() => set('suitType', type)}
-                style={{
-                  flex: '1 1 88px',
-                  padding: '8px 4px',
-                  borderRadius: '8px',
-                  border: form.suitType === type ? '2px solid var(--purple, #4f46e5)' : '1px solid var(--border, #e2e8f0)',
-                  backgroundColor: form.suitType === type ? 'var(--primary-bg, #eef2ff)' : 'transparent',
-                  color: form.suitType === type ? 'var(--primary, #3730a3)' : 'var(--text-secondary, #475569)',
-                  fontWeight: form.suitType === type ? '600' : '400',
-                  cursor: 'pointer',
-                  fontSize: '13px',
-                  transition: 'all 0.2s'
-                }}
-              >
-                {type === '2-piece' ? '2-Piece' : type === '3-piece' ? '3-Piece' : 'Dupatta Only'}
-              </button>
-            ))}
+            {['2-piece', '3-piece', 'dupatta-only'].map(type => {
+              const suitLocked =
+                (isLockedInOwnerBill || isLinkedDupattaLockedInBill) &&
+                form.suitType === '3-piece' &&
+                type !== '3-piece';
+              return (
+                <button
+                  key={type}
+                  type="button"
+                  disabled={suitLocked}
+                  title={suitLocked ? 'Billed 3-piece lot ko 2-piece nahi kiya ja sakta' : undefined}
+                  onClick={() => !suitLocked && set('suitType', type)}
+                  style={{
+                    flex: '1 1 88px',
+                    padding: '8px 4px',
+                    borderRadius: '8px',
+                    border: form.suitType === type ? '2px solid var(--purple, #4f46e5)' : '1px solid var(--border, #e2e8f0)',
+                    backgroundColor: form.suitType === type ? 'var(--primary-bg, #eef2ff)' : 'transparent',
+                    color: form.suitType === type ? 'var(--primary, #3730a3)' : 'var(--text-secondary, #475569)',
+                    fontWeight: form.suitType === type ? '600' : '400',
+                    cursor: suitLocked ? 'not-allowed' : 'pointer',
+                    opacity: suitLocked ? 0.55 : 1,
+                    fontSize: '13px',
+                    transition: 'all 0.2s'
+                  }}
+                >
+                  {type === '2-piece' ? '2-Piece' : type === '3-piece' ? '3-Piece' : 'Dupatta Only'}
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -1106,6 +1153,7 @@ function LotForm({
               </span>
               <select
                 className="form-select lot-transfer-select"
+                disabled={isLockedInOwnerBill || isLinkedDupattaLockedInBill || isLinkedMainLockedInBill}
                 value={moveToBusinessOwnerId}
                 onChange={(e) => setMoveToBusinessOwnerId(e.target.value)}
                 title="Agar yeh lot kisi doosri workspace / factory khata mein shift karni ho"
@@ -1314,6 +1362,9 @@ function LotForm({
               const selectedParty = parties.find((p) => p.id === e.target.value);
               set('partyId', e.target.value);
               set('partyName', selectedParty ? selectedParty.name : '');
+              if (!e.target.value && isNewLot && lotCreationMode !== 'single') {
+                set('status', 'pending');
+              }
             }}
           >
             <option value="">— Select Party —</option>
@@ -1335,29 +1386,32 @@ function LotForm({
             </optgroup>
           </select>
         </FormGroup>
-        {!(isNewLot && lotCreationMode !== 'single') && (
-          <FormGroup label="Status">
-            <select
-              className="form-select"
-              style={
-                form.status === 'completed'
-                  ? { backgroundColor: 'var(--success-bg, #dcfce7)', color: 'var(--success, #166534)', borderColor: 'var(--success-bg, #bbf7d0)', fontWeight: '600' }
-                  : {}
-              }
-              value={form.status}
-              onChange={(e) => set('status', e.target.value)}
-            >
-              {STATUS_OPTIONS.map((s) => (
-                <option key={s} value={s}>
-                  {s
-                    .split(' ')
-                    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-                    .join(' ')}
-                </option>
-              ))}
-            </select>
-          </FormGroup>
-        )}
+        <FormGroup label="Status">
+          <select
+            className="form-select"
+            disabled={isLockedInOwnerBill}
+            title={isLockedInOwnerBill ? `Locked in ${ownerBillLockLabel}` : undefined}
+            style={
+              form.status === 'completed'
+                ? { backgroundColor: 'var(--success-bg, #dcfce7)', color: 'var(--success, #166534)', borderColor: 'var(--success-bg, #bbf7d0)', fontWeight: '600' }
+                : {}
+            }
+            value={form.status}
+            onChange={(e) => set('status', e.target.value)}
+          >
+            {(isNewLot && lotCreationMode !== 'single' && !form.partyId
+              ? ['pending']
+              : STATUS_OPTIONS
+            ).map((s) => (
+              <option key={s} value={s}>
+                {s
+                  .split(' ')
+                  .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                  .join(' ')}
+              </option>
+            ))}
+          </select>
+        </FormGroup>
         <FormGroup label="Bill Amount (Rs)">
           {checkIsCombinedDupatta(initial) ? (
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -1367,6 +1421,8 @@ function LotForm({
               <button
                 type="button"
                 className="btn btn-secondary"
+                disabled={isLockedInOwnerBill || isLinkedMainLockedInBill}
+                title={isLockedInOwnerBill || isLinkedMainLockedInBill ? 'Main or Dupatta is already finalized in an Owner Bill' : undefined}
                 onClick={onSeparateBill}
               >
                 Separate Bill
@@ -1377,6 +1433,8 @@ function LotForm({
               className="form-input"
               type="number"
               min="0"
+              disabled={isLockedInOwnerBill}
+              title={isLockedInOwnerBill ? `Locked in ${ownerBillLockLabel}` : undefined}
               value={form.billAmount}
               onChange={(e) => set('billAmount', e.target.value)}
               placeholder="45000"
@@ -1518,6 +1576,8 @@ function LotForm({
                       className="form-input"
                       type="number"
                       min="0"
+                      disabled={isLinkedDupattaLockedInBill}
+                      title={isLinkedDupattaLockedInBill ? `Locked in Owner Bill #${linkedDupattaBilledBillNo}` : undefined}
                       value={form.dupattaDetails.billAmount || ''}
                       onChange={(e) => set('dupattaDetails', { ...form.dupattaDetails, billAmount: e.target.value })}
                       placeholder="e.g. 5000"
@@ -1545,7 +1605,20 @@ function LotForm({
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                   <button
                     type="button"
-                    onClick={() => set('ownerBillingChoice', 'separate')}
+                    disabled={isLockedInOwnerBill || isLinkedDupattaLockedInBill}
+                    onClick={() => {
+                      if (mergedDupattaAmount > 0) {
+                        setForm((f) => ({
+                          ...f,
+                          ownerBillingChoice: 'separate',
+                          billAmount: Math.max(0, (Number(f.billAmount) || 0) - mergedDupattaAmount),
+                          dupattaDetails: { ...f.dupattaDetails, billAmount: mergedDupattaAmount },
+                        }));
+                        setMergedDupattaAmount(0);
+                      } else {
+                        set('ownerBillingChoice', 'separate');
+                      }
+                    }}
                     style={{
                       flex: '1 1 135px',
                       padding: '8px',
@@ -1555,7 +1628,8 @@ function LotForm({
                       color: form.ownerBillingChoice === 'separate' ? 'var(--success, #10b981)' : 'var(--text-muted, #64748b)',
                       fontSize: '12px',
                       fontWeight: 600,
-                      cursor: 'pointer',
+                      cursor: isLockedInOwnerBill || isLinkedDupattaLockedInBill ? 'not-allowed' : 'pointer',
+                      opacity: isLockedInOwnerBill || isLinkedDupattaLockedInBill ? 0.6 : 1,
                       textAlign: 'left'
                     }}
                   >
@@ -1564,6 +1638,7 @@ function LotForm({
                   </button>
                   <button
                     type="button"
+                    disabled={isLockedInOwnerBill || isLinkedDupattaLockedInBill}
                     onClick={async () => {
                       if (form.ownerBillingChoice === 'combined') return;
                       const dupattaBill = Number(form.dupattaDetails.billAmount) || 0;
@@ -1577,6 +1652,7 @@ function LotForm({
                           cancelButtonText: 'Cancel'
                         });
                         if (result.isConfirmed) {
+                          setMergedDupattaAmount(dupattaBill);
                           setForm(f => ({
                             ...f,
                             ownerBillingChoice: 'combined',
@@ -1585,6 +1661,7 @@ function LotForm({
                           }));
                         }
                       } else {
+                        setMergedDupattaAmount(0);
                         set('ownerBillingChoice', 'combined');
                       }
                     }}
@@ -1597,7 +1674,8 @@ function LotForm({
                       color: form.ownerBillingChoice === 'combined' ? 'var(--warning, #d97706)' : 'var(--text-muted, #64748b)',
                       fontSize: '12px',
                       fontWeight: 600,
-                      cursor: 'pointer',
+                      cursor: isLockedInOwnerBill || isLinkedDupattaLockedInBill ? 'not-allowed' : 'pointer',
+                      opacity: isLockedInOwnerBill || isLinkedDupattaLockedInBill ? 0.6 : 1,
                       textAlign: 'left'
                     }}
                   >

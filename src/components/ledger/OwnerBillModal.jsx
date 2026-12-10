@@ -131,6 +131,27 @@ const formatBillLotNo = (l) => {
   return no;
 };
 
+const isCombinedDupattaCandidate = (l) => {
+  if (!l || l.suitComponent !== 'dupatta') return false;
+  const amtVal = Number(l.businessBillAmount ?? l.billAmount ?? 0);
+  if (l.ownerBillingChoice === 'combined') return true;
+  if (l.ownerBillingChoice === 'separate') return false;
+  return amtVal === 0;
+};
+
+const isOwnerCashPaymentParty = (p, ownerNameLower = '') => {
+  const partyLower = String(p?.party || '').trim().toLowerCase();
+  if (partyLower === 'owner' || partyLower === '') return true;
+  return Boolean(ownerNameLower && ownerNameLower !== 'owner' && partyLower === ownerNameLower);
+};
+
+const resolveCandidateBillableAmount = (l) => {
+  const raw = Number(l?.businessBillAmount ?? l?.billAmount ?? 0);
+  const settled = Number(l?._ownerSettledAmount || 0);
+  if (settled > 0) return Math.max(0, raw - settled);
+  return raw;
+};
+
 const fallbackCopyText = (str) => {
   try {
     const ta = document.createElement('textarea');
@@ -154,6 +175,8 @@ export default function OwnerBillModal({
   existingBill = null,
   initialPreviousBalance = 0,
   initialFirstBillAnchorMs = null,
+  workspaceOptions = [],
+  onSwitchWorkspace = null,
   onRefreshPayments,
   onClose,
   onSaved,
@@ -267,24 +290,25 @@ export default function OwnerBillModal({
         amount: Number(l.amount || 0),
         ...(l.preBillRate != null ? { preBillRate: Number(l.preBillRate) } : {}),
         ...(l.preBillAmount != null ? { preBillAmount: Number(l.preBillAmount) } : {}),
+        ...(l.preBillStatus ? { preBillStatus: String(l.preBillStatus) } : {}),
+        ...(l.preBillChildStatus ? { preBillChildStatus: String(l.preBillChildStatus) } : {}),
         note: String(l.note || l.itemDescription || l.description || ''),
         selected: true,
       }));
     }
     const currentCandidateLots = candidateLots || [];
     const unbilledLots = currentCandidateLots.filter((l) => {
+      if (l._isDirectCompletedUnbilled) return false;
       if (!((l.status === 'received back' || !l.status) && !l.ownerBillId && !l.billedInBillNo)) {
         return false;
       }
       // Exclude Rs 0 combined dupatta lots from auto-prefill so they don't consume 15-lot slots
-      const amtVal = Number(l.businessBillAmount ?? l.billAmount ?? 0);
-      const isCombDup = l.suitComponent === 'dupatta' && (l.ownerBillingChoice === 'combined' || amtVal === 0);
-      return !isCombDup;
+      return !isCombinedDupattaCandidate(l);
     });
     return unbilledLots.slice(0, STANDARD_BILL_LOTS_LIMIT).map((l) => {
       const qty = Number(l.suitQuantity || l.pieces || l.quantity || 0);
-      const amt = Number(l.businessBillAmount || l.billAmount || 0);
-      let rate = Number(l.ownerRate || l.rate || 0);
+      const amt = resolveCandidateBillableAmount(l);
+      let rate = Number(l._ownerSettledAmount || 0) > 0 ? 0 : Number(l.ownerRate || l.rate || 0);
       if (!rate && qty > 0 && amt > 0) {
         const rawRate = amt / qty;
         rate = rawRate % 1 === 0 ? rawRate : Math.round(rawRate * 100) / 100;
@@ -424,26 +448,37 @@ export default function OwnerBillModal({
     };
   }, [isEditing, existingBill, ownerId, initialPreviousBalance]);
 
-  // Unbilled payments available for this owner (Online & Cash; hides pre-Bill-#1 settled history)
-  const unbilledAvailablePayments = useMemo(() => {
+  // Unbilled payments available for this owner (Online & Cash; hides pre-Bill-#1 settled history & non-owner party refunds)
+  const eligibleOwnerReceivedPayments = useMemo(() => {
+    const ownerLower = String(ownerName || '').trim().toLowerCase();
     return (candidatePayments || []).filter(
+      (p) => p.type === 'Received' && isOwnerCashPaymentParty(p, ownerLower)
+    );
+  }, [candidatePayments, ownerName]);
+
+  const unbilledAvailablePayments = useMemo(() => {
+    return eligibleOwnerReceivedPayments.filter(
       (p) =>
-        p.type === 'Received' &&
         (!settledPaymentIds || !settledPaymentIds.has(String(p.id || p._id))) &&
         !p.isLegacySettled &&
         (!p.billedInBillNo || p.billedInBillNo === 'none') &&
         !isPreFirstBillHistoricalPayment(p, firstBillAnchorMs)
     );
-  }, [candidatePayments, settledPaymentIds, firstBillAnchorMs]);
+  }, [eligibleOwnerReceivedPayments, settledPaymentIds, firstBillAnchorMs]);
 
   const totalUnbilledAvailablePayments = useMemo(() => {
     return unbilledAvailablePayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
   }, [unbilledAvailablePayments]);
 
-  // Available billable candidate lots count (only received back / unbilled)
+  // Available billable candidate lots count (only received back / unbilled, excluding Rs 0 combined dupattas)
   const billableCandidateCount = useMemo(() => {
     return (candidateLots || []).filter(
-      (l) => (l.status === 'received back' || !l.status) && !l.ownerBillId && !l.billedInBillNo
+      (l) =>
+        !l._isDirectCompletedUnbilled &&
+        (l.status === 'received back' || !l.status) &&
+        !l.ownerBillId &&
+        !l.billedInBillNo &&
+        !isCombinedDupattaCandidate(l)
     ).length;
   }, [candidateLots]);
 
@@ -600,8 +635,8 @@ export default function OwnerBillModal({
         return existingById.get(idKey);
       }
       const qty = Number(l.suitQuantity || l.pieces || l.quantity || 0);
-      const amt = Number(l.businessBillAmount || l.billAmount || 0);
-      let rate = Number(l.ownerRate || l.rate || 0);
+      const amt = resolveCandidateBillableAmount(l);
+      let rate = Number(l._ownerSettledAmount || 0) > 0 ? 0 : Number(l.ownerRate || l.rate || 0);
       if (!rate && qty > 0 && amt > 0) {
         const rawRate = amt / qty;
         rate = rawRate % 1 === 0 ? rawRate : Math.round(rawRate * 100) / 100;
@@ -779,20 +814,24 @@ export default function OwnerBillModal({
 
       const billedCandidateLotsCount = validLots.filter((l) => Boolean(l.lotId)).length;
       const remainingCount = Math.max(0, billableCandidateCount - billedCandidateLotsCount);
+      const cascadedNote =
+        Array.isArray(savedResult?.cascadedBillNos) && savedResult.cascadedBillNos.length > 0
+          ? ` (Chained bills #${savedResult.cascadedBillNos.join(', #')} ka Sabqa Baqaya update ho gaya)`
+          : '';
       Swal.fire({
         toast: true,
         position: 'top-end',
         icon: 'success',
         title: `Bill #${billNo} kamiyabi se save ho gaya!`,
-        text: isEditing
+        text: (isEditing
           ? `${validLots.length} lots aur hisab update ho gaya hai.`
           : remainingCount > 0
             ? `${billedCandidateLotsCount} lots settle ho gayi hain. Baqi ${remainingCount} lots ka agla bill banayein.`
             : validLots.length > 0
               ? `${validLots.length} lots completed status mein shift ho gayi hain.`
-              : 'Hisab aur wasooli record save ho gayi hai.',
+              : 'Hisab aur wasooli record save ho gayi hai.') + cascadedNote,
         showConfirmButton: false,
-        timer: 3200,
+        timer: 3400,
       });
 
       onSaved?.(savedResult || { ...payload, billNo, bookNo });
@@ -881,8 +920,9 @@ export default function OwnerBillModal({
         text += `(${formatLakhCrore(grandTotalBaqaya)})\n`;
       }
     }
+    const preparedBy = String(activeBillHeader?.ownerName || user?.name || 'Admin').trim();
     text += `=============================\n`;
-    text += `Prepared By: Waqas`;
+    text += `Prepared By: ${preparedBy}`;
     return text;
   };
 
@@ -1174,10 +1214,11 @@ export default function OwnerBillModal({
           kulKaamTotal,
           sabqaBaqaya,
           grossTotal,
-          groupedPayments: groupedPaymentsByDate.map(([dateKey, items]) => [
-            dateKey,
-            items.reduce((s, x) => s + Number(x.amount || 0), 0),
-          ]),
+          groupedPayments: groupedPaymentsByDate.map(([dateKey, items]) => {
+            const sumAmt = items.reduce((s, x) => s + Number(x.amount || 0), 0);
+            const notesArr = [...new Set(items.map((x) => formatShortWasooliNote(x.note)).filter(Boolean))];
+            return [dateKey, sumAmt, notesArr.slice(0, 2).join(', ')];
+          }),
           totalWasooli,
           katotiTitle,
           totalKatoti,
@@ -1949,6 +1990,27 @@ export default function OwnerBillModal({
             <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-primary)' }}>
               Bill To: {ownerName || 'Party'} — Bill #{billNo} (Book {bookNo})
             </span>
+            {!isEditing && workspaceOptions.length > 1 && onSwitchWorkspace && (
+              <select
+                className="form-select hide-print"
+                value={String(ownerId || '')}
+                onChange={(e) => onSwitchWorkspace(e.target.value)}
+                title="Switch Workspace / Business Owner"
+                style={{
+                  width: 'auto',
+                  minWidth: 165,
+                  padding: '3px 26px 3px 8px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                {workspaceOptions.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    Switch: {o.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <div
             style={{
@@ -2795,6 +2857,35 @@ export default function OwnerBillModal({
               <div style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 5, lineHeight: 1.3 }}>
                 ℹ️ Sirf tab daalein agar pichle bill ka amount ooper &quot;Previous Balance&quot; mein shamil na ho.
               </div>
+              {Number(sabqaBaqaya || 0) !== 0 && Number(prevBillAmount || 0) > 0 && (
+                <div
+                  style={{
+                    marginTop: 7,
+                    padding: '6px 8px',
+                    borderRadius: 6,
+                    background: 'var(--warning-bg, rgba(245, 158, 11, 0.14))',
+                    border: '1px solid var(--warning, #f59e0b)',
+                    fontSize: 11,
+                    color: 'var(--warning-text, #92400e)',
+                    lineHeight: 1.35,
+                  }}
+                >
+                  <div>
+                    ⚠️ Ooper Previous Balance (<strong>Rs {Math.abs(Number(sabqaBaqaya)).toLocaleString()}</strong>) pehle se jura hua hai — dono jama karne se double ho jayega.
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-secondary"
+                    onClick={() => {
+                      userEditedSabqaRef.current = true;
+                      setSabqaInput('0');
+                    }}
+                    style={{ marginTop: 5, fontSize: 10.5, fontWeight: 700, padding: '2px 8px' }}
+                  >
+                    Previous Balance ko 0 karein
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Box 2: Katoti */}
@@ -3574,7 +3665,7 @@ export default function OwnerBillModal({
       {/* MODAL 2: PICK MULTIPLE PAYMENTS FROM RECENT PAYMENTS */}
       {showPaymentPicker && (
         <PaymentPickerModal
-          payments={candidatePayments.filter((p) => p.type === 'Received')}
+          payments={eligibleOwnerReceivedPayments}
           currentlySelectedPaymentIds={paymentsList.map((p) => p.paymentId).filter(Boolean)}
           settledPaymentIds={settledPaymentIds}
           firstBillAnchorMs={firstBillAnchorMs}
@@ -3611,7 +3702,13 @@ function LotPickerModal({
 }) {
   const [selectedIds, setSelectedIds] = useState(new Set(currentlySelectedLotIds));
   const [search, setSearch] = useState('');
+  const [showDirectCompleted, setShowDirectCompleted] = useState(false);
   const maxSelectable = Math.max(0, STANDARD_BILL_LOTS_LIMIT - Number(manualLotsCount || 0));
+
+  const directCompletedCount = useMemo(
+    () => (availableLots || []).filter((l) => l._isDirectCompletedUnbilled).length,
+    [availableLots]
+  );
 
   const unbilledLots = useMemo(() => {
     const selectedSet = new Set(currentlySelectedLotIds || []);
@@ -3619,10 +3716,11 @@ function LotPickerModal({
       const id = String(l.id || l._id);
       if (selectedSet.has(id)) return true;
       if (existingBillId && String(l.ownerBillId || '') === String(existingBillId)) return true;
+      if (l._isDirectCompletedUnbilled) return showDirectCompleted;
       const isReceivedBack = l.status === 'received back' || !l.status;
       return isReceivedBack && !l.ownerBillId && !l.billedInBillNo;
     });
-  }, [availableLots, currentlySelectedLotIds, existingBillId]);
+  }, [availableLots, currentlySelectedLotIds, existingBillId, showDirectCompleted]);
 
   const filtered = useMemo(() => {
     if (!search.trim()) return unbilledLots;
@@ -3730,6 +3828,36 @@ function LotPickerModal({
           </div>
         </div>
 
+        {directCompletedCount > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 8,
+              background: 'var(--body-bg, #f8fafc)',
+              border: '1px solid var(--border)',
+              fontSize: 11.5,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span>
+              <strong>{directCompletedCount}</strong> direct-completed {directCompletedCount === 1 ? 'lot' : 'lots'} baghair Bill# ke maujood hain.
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => setShowDirectCompleted((v) => !v)}
+              style={{ fontWeight: 700 }}
+            >
+              {showDirectCompleted ? 'Hide Direct-Completed' : `Show Direct-Completed (${directCompletedCount})`}
+            </button>
+          </div>
+        )}
+
         <div style={{ maxHeight: '340px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8, background: 'var(--card-bg)' }}>
           {filtered.length === 0 ? (
             <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -3740,8 +3868,9 @@ function LotPickerModal({
               const id = String(l.id || l._id);
               const checked = selectedIds.has(id);
               const qty = Number(l.suitQuantity || l.pieces || l.quantity || 0);
-              const amt = Number(l.businessBillAmount || l.billAmount || 0);
-              let rate = Number(l.ownerRate || l.rate || 0);
+              const settledAlready = Number(l._ownerSettledAmount || 0);
+              const amt = resolveCandidateBillableAmount(l);
+              let rate = settledAlready > 0 ? 0 : Number(l.ownerRate || l.rate || 0);
               if (!rate && qty > 0 && amt > 0) {
                 const rawRate = amt / qty;
                 rate = rawRate % 1 === 0 ? rawRate : Math.round(rawRate * 100) / 100;
@@ -3770,13 +3899,19 @@ function LotPickerModal({
                       style={{ width: 16, height: 16, cursor: 'pointer' }}
                     />
                     <div>
-                      <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>
-                        <span style={{ color: 'var(--text-secondary)', fontSize: 11, marginRight: 4 }}>#{lIdx + 1}</span>
-                        Lot #{l.lotNumber || l.lotNo || '—'} &nbsp;
+                      <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ color: 'var(--text-secondary)', fontSize: 11 }}>#{lIdx + 1}</span>
+                        <span>Lot #{l.lotNumber || l.lotNo || '—'}</span>
                         <span style={{ fontWeight: 400, color: 'var(--text-secondary)' }}>(Design: {l.designNo || '—'})</span>
+                        {l._isDirectCompletedUnbilled && (
+                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.3)' }}>
+                            Direct Complete (No Bill#)
+                          </span>
+                        )}
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                         {qty} pcs {rate > 0 ? `@ Rs ${rate}` : ''} {l.fabric ? `• ${l.fabric}` : ''}
+                        {settledAlready > 0 ? ` • Already billed: Rs ${settledAlready.toLocaleString()}` : ''}
                       </div>
                     </div>
                   </div>

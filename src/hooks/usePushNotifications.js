@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import apiService from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 const PUBLIC_VAPID_KEY =
   (typeof process !== 'undefined' && process.env?.REACT_APP_VAPID_PUBLIC_KEY) ||
@@ -16,7 +17,9 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
-export function usePushNotifications({ isAuthenticated = false, autoSyncIfGranted = true } = {}) {
+const PushNotificationsContext = createContext(null);
+
+function usePushNotificationsInternal({ isAuthenticated = false, userId = '', autoSyncIfGranted = true } = {}) {
   const isSupported =
     typeof window !== 'undefined' &&
     'serviceWorker' in navigator &&
@@ -31,6 +34,7 @@ export function usePushNotifications({ isAuthenticated = false, autoSyncIfGrante
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const syncedUserKeyRef = useRef('');
 
   // Check existing push subscription status
   const checkSubscription = useCallback(async () => {
@@ -107,12 +111,18 @@ export function usePushNotifications({ isAuthenticated = false, autoSyncIfGrante
     }
   }, [isSupported]);
 
-  // If user already granted permission, ensure backend has their active push token silently
+  // If user already granted permission, ensure backend has their active push token silently once per user session
   useEffect(() => {
-    if (!isAuthenticated || !isSupported) return;
+    if (!isAuthenticated || !isSupported) {
+      syncedUserKeyRef.current = '';
+      return;
+    }
+    const userKey = String(userId || 'auth');
+    if (syncedUserKeyRef.current === userKey) return;
 
     checkSubscription().then(async () => {
       if (Notification.permission === 'granted' && autoSyncIfGranted) {
+        syncedUserKeyRef.current = userKey;
         try {
           const reg = await navigator.serviceWorker.ready;
           let sub = await reg.pushManager.getSubscription();
@@ -126,21 +136,46 @@ export function usePushNotifications({ isAuthenticated = false, autoSyncIfGrante
           await apiService.subscribePushNotification(payload);
           setIsSubscribed(true);
         } catch (e) {
+          syncedUserKeyRef.current = '';
           console.warn('[usePushNotifications] Auto-sync quiet error:', e);
         }
       }
     });
-  }, [isAuthenticated, isSupported, autoSyncIfGranted, checkSubscription]);
+  }, [isAuthenticated, userId, isSupported, autoSyncIfGranted, checkSubscription]);
 
-  return {
-    isSupported,
-    permission,
-    isSubscribed,
-    loading,
-    error,
-    subscribeToPush,
-    checkSubscription,
-  };
+  return useMemo(
+    () => ({
+      isSupported,
+      permission,
+      isSubscribed,
+      loading,
+      error,
+      subscribeToPush,
+      checkSubscription,
+    }),
+    [isSupported, permission, isSubscribed, loading, error, subscribeToPush, checkSubscription]
+  );
+}
+
+export function PushNotificationsProvider({ children }) {
+  const { isAuthenticated, user } = useAuth();
+  const value = usePushNotificationsInternal({
+    isAuthenticated,
+    userId: user?._id || user?.id || '',
+    autoSyncIfGranted: true,
+  });
+  return (
+    <PushNotificationsContext.Provider value={value}>
+      {children}
+    </PushNotificationsContext.Provider>
+  );
+}
+
+export function usePushNotifications({ isAuthenticated = false, autoSyncIfGranted = true } = {}) {
+  const shared = useContext(PushNotificationsContext);
+  if (shared) return shared;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  return usePushNotificationsInternal({ isAuthenticated, autoSyncIfGranted });
 }
 
 export default usePushNotifications;

@@ -112,9 +112,6 @@ class ApiService {
         const response = await fetch(url, config);
         clearTimeout(timeoutId);
         if (!response.ok) {
-          if (response.status === 401 && token && !isPublicAuthEndpoint(endpoint)) {
-            notifySessionExpired();
-          }
           let errBody = null;
           let detail = '';
           try {
@@ -128,6 +125,16 @@ class ApiService {
             }
           } catch {
             errBody = null;
+          }
+          const isDisabledForbidden =
+            response.status === 403 &&
+            (errBody?.code === 'ACCOUNT_NOT_APPROVED' ||
+              errBody?.code === 'ORG_ADMIN_INACTIVE' ||
+              /account is not approved yet|organization administrator account is disabled/i.test(
+                String(detail || '')
+              ));
+          if ((response.status === 401 || isDisabledForbidden) && token && !isPublicAuthEndpoint(endpoint)) {
+            notifySessionExpired();
           }
           if (response.status === 413) {
             detail =

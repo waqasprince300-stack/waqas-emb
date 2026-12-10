@@ -8,6 +8,7 @@ import Loader from '../components/Loader';
 import LoaderDashboard from '../components/LoaderDashboard';
 import ImageUploader from '../components/ImageUploader';
 import OwnerLedgerModal from '../components/ledger/OwnerLedgerModal';
+import WorkspaceChooserModal from '../components/ledger/WorkspaceChooserModal';
 import PaymentSlipCell from '../components/receipt/PaymentSlipCell';
 import {
   compareRowsByUpdatedNewestFirst,
@@ -21,6 +22,8 @@ import {
   adminPaymentPartyLabel,
   adminPaymentTypeLabel,
   isOwnerBillSettlement,
+  isOwnerPartyMatch,
+  isPaymentLockedToOwnerBill,
 } from '../utils/paymentDisplay';
 
 import {
@@ -157,7 +160,6 @@ export default function Payments() {
     ghausiaLots,
     parties,
     initialDataLoading,
-    scopedDataLoading,
     businessOwners,
     activeBusinessOwnerId,
     partyCrossPayments,
@@ -165,18 +167,13 @@ export default function Payments() {
     partyCrossPartyEdits,
     reportingPartyEdits,
     refreshData,
-    markNotificationsReadByContext,
   } = useApp();
   const { isAdmin, isParty, user } = useAuth();
-
-  useEffect(() => {
-    if (isParty && markNotificationsReadByContext) {
-      markNotificationsReadByContext({ category: 'payments' });
-    }
-  }, [isParty, markNotificationsReadByContext]);
   const PAGE_SIZE = 10;
   const [modal, setModal] = useState(false);
   const [showOwnerLedger, setShowOwnerLedger] = useState(false);
+  const [ledgerOwnerId, setLedgerOwnerId] = useState('');
+  const [showLedgerChooser, setShowLedgerChooser] = useState(false);
   const [typeFilter, setTypeFilter] = useState('All');
   const [dateRange, setDateRange] = useState('all');
   const [customDateRange, setCustomDateRange] = useState({ start: '', end: '' });
@@ -205,16 +202,23 @@ export default function Payments() {
     }
   }, [location.search]);
   const [isScrolling, setIsScrolling] = useState(false);
+  const isScrollingRef = useRef(false);
   const scrollTimeoutRef = useRef(null);
   const [showSummaryCards, setShowSummaryCards] = useState(() => {
     return localStorage.getItem('hidePaymentsSummary') !== 'true';
   });
 
   useEffect(() => {
+    if (!isAdmin) return undefined;
     const handleScroll = () => {
-      setIsScrolling(true);
+      if (typeof window !== 'undefined' && window.innerWidth > 768) return;
+      if (!isScrollingRef.current) {
+        isScrollingRef.current = true;
+        setIsScrolling(true);
+      }
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
       scrollTimeoutRef.current = setTimeout(() => {
+        isScrollingRef.current = false;
         setIsScrolling(false);
       }, 400);
     };
@@ -224,7 +228,7 @@ export default function Payments() {
       window.removeEventListener('scroll', handleScroll);
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
     };
-  }, []);
+  }, [isAdmin]);
 
   const visibleDbPayments = useMemo(() => {
     if (!isParty) return reportingPayments.filter((p) => p.type !== 'Tally');
@@ -480,7 +484,8 @@ export default function Payments() {
           )
         : ghausiaLots;
     return paidLotPool.filter((l) => {
-      if (l.status !== 'completed') return false;
+      const st = String(l.status || '').trim().toLowerCase();
+      if (st !== 'completed' && st !== 'received back') return false;
       const byId = party.id != null && l.partyId != null && String(l.partyId) === String(party.id);
       const byName = l.partyName && String(l.partyName).trim() === String(party.name).trim();
       if (!byId && !byName) return false;
@@ -523,25 +528,36 @@ export default function Payments() {
     return nonTally.filter((p) => paymentBusinessOwnerId(p) === wid);
   }, [isAdmin, reportingPayments, ownerNameFilter]);
 
+  const ownerNamesSet = useMemo(() => {
+    const set = new Set();
+    (businessOwners || []).forEach((o) => {
+      const nm = String(o?.name || '').toLowerCase().trim();
+      if (nm) set.add(nm);
+    });
+    return set;
+  }, [businessOwners]);
+
   const paidToNonOwnerParties = useMemo(() => {
     return adminSummaryPaymentsPool
-      .filter((p) => p.type === 'Paid' && String(p.party || '').toLowerCase() !== 'owner')
+      .filter(
+        (p) =>
+          p.type === 'Paid' &&
+          !isOwnerPartyMatch(p, { allowEmpty: false, ownerNamesSet })
+      )
       .reduce((s, p) => s + Number(p.amount || 0), 0);
-  }, [adminSummaryPaymentsPool]);
+  }, [adminSummaryPaymentsPool, ownerNamesSet]);
 
-  /** Inflows credited to workspace owner capital — only “Received” with party Owner, not party → business Received rows. */
+  /** Inflows credited to workspace owner capital — only “Received” matching Owner/blank/workspace name, not party → business Received rows. */
   const ownerIn = useMemo(
     () =>
       adminSummaryPaymentsPool
         .filter(
           (p) =>
             p.type === 'Received' &&
-            String(p.party || '')
-              .toLowerCase()
-              .trim() === 'owner'
+            isOwnerPartyMatch(p, { allowEmpty: true, ownerNamesSet })
         )
         .reduce((s, p) => s + Number(p.amount || 0), 0),
-    [adminSummaryPaymentsPool]
+    [adminSummaryPaymentsPool, ownerNamesSet]
   );
 
   /** Cash Received from embroidery parties (party repaying / paying in) — excludes Owner-row receipts. */
@@ -551,12 +567,10 @@ export default function Payments() {
         .filter(
           (p) =>
             p.type === 'Received' &&
-            String(p.party || '')
-              .toLowerCase()
-              .trim() !== 'owner'
+            !isOwnerPartyMatch(p, { allowEmpty: true, ownerNamesSet })
         )
         .reduce((s, p) => s + Number(p.amount || 0), 0),
-    [adminSummaryPaymentsPool]
+    [adminSummaryPaymentsPool, ownerNamesSet]
   );
 
   /** Same subset as Paid to Parties (used if cash-flow bar is re-enabled). */
@@ -653,6 +667,19 @@ export default function Payments() {
     if (!isAdmin) return;
     const id = paymentRow?.id ?? paymentRow?._id;
     if (!id) return;
+    if (isPaymentLockedToOwnerBill(paymentRow)) {
+      const billLabel =
+        paymentRow.billedInBillNo && paymentRow.billedInBillNo !== 'none'
+          ? `Bill #${paymentRow.billedInBillNo}`
+          : 'a finalized Owner Bill';
+      await Swal.fire({
+        icon: 'info',
+        title: `Locked to ${billLabel}`,
+        text: `Yeh payment ${billLabel} ke andar adjusted/settled hai. Isay delete ya change karne ke liye pehle us Owner Bill ko Edit ya Delete karein.`,
+        confirmButtonText: 'Theek hai',
+      });
+      return;
+    }
     const result = await Swal.fire({
       title: 'Delete Payment?',
       text: 'This action cannot be undone.',
@@ -669,7 +696,18 @@ export default function Payments() {
       });
       paymentToast('success', 'Payment deleted');
     } catch (e) {
-      paymentToast('error', String(e?.message || e || 'Could not delete payment'));
+      if (
+        e?.status === 409 ||
+        String(e?.message || '').toLowerCase().includes('finalized owner bill')
+      ) {
+        await Swal.fire({
+          icon: 'warning',
+          title: 'Locked to Owner Bill',
+          text: String(e?.message || 'This payment is linked to a finalized Owner Bill.'),
+        });
+      } else {
+        paymentToast('error', String(e?.message || e || 'Could not delete payment'));
+      }
     }
   };
 
@@ -698,6 +736,33 @@ export default function Payments() {
     [businessOwners]
   );
 
+  const ledgerWorkspaceOptions = useMemo(() => {
+    const firstId = String(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '');
+    return businessOwnersSorted.map((o) => {
+      const id = String(o.id ?? o._id ?? '');
+      const billableForWs = (reportingLots || []).filter((l) => {
+        const lBiz = String(l.businessOwnerId?._id ?? l.businessOwnerId ?? '');
+        const belongs = lBiz ? lBiz === id : id === firstId;
+        return (
+          belongs &&
+          String(l.status || '').toLowerCase() === 'received back' &&
+          !l.ownerBillId &&
+          !l.billedInBillNo
+        );
+      });
+      const billableTotal = billableForWs.reduce(
+        (sum, l) => sum + Number(l.billAmount || 0),
+        0
+      );
+      return {
+        id,
+        name: businessOwnerDisplayName(o),
+        billableCount: billableForWs.length,
+        billableTotal,
+      };
+    });
+  }, [businessOwners, businessOwnersSorted, reportingLots]);
+
   const paymentOwnerColumn = (payment) => {
     const bid = paymentBusinessOwnerId(payment);
     if (!bid) return '—';
@@ -705,7 +770,7 @@ export default function Payments() {
     return bo ? businessOwnerDisplayName(bo) : '—';
   };
 
-  if (initialDataLoading || scopedDataLoading) {
+  if (initialDataLoading) {
     return (
       <div
         style={{
@@ -723,9 +788,55 @@ export default function Payments() {
 
   return (
     <div style={{ paddingBottom: 100 }}>
-      <div className="page-header">
-        <div>
-          <div className="page-title">{isParty ? 'My Payments (Mera Khata)' : 'Payments'}</div>
+      <div className="page-header payments-page-header">
+        <div className="payments-header-main">
+          <div className="payments-header-top">
+            <div className="page-title">{isParty ? 'My Payments (Mera Khata)' : 'Payments'}</div>
+            <button
+              type="button"
+              className="payments-summary-toggle-mobile"
+              onClick={() => {
+                const next = !showSummaryCards;
+                setShowSummaryCards(next);
+                localStorage.setItem('hidePaymentsSummary', !next ? 'true' : 'false');
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 5,
+                fontSize: 12,
+                fontWeight: 600,
+                color: showSummaryCards ? 'var(--text-secondary, #475569)' : 'var(--primary, #1e40af)',
+                border: '1px solid var(--border)',
+                background: showSummaryCards ? 'var(--card-bg, #ffffff)' : 'var(--primary-bg, #eff6ff)',
+                borderRadius: 20,
+                padding: '4px 10px',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+              title={showSummaryCards ? 'Hide summary stat cards for privacy' : 'Show summary stat cards'}
+            >
+              {showSummaryCards ? (
+                <>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                    <line x1="1" y1="1" x2="23" y2="23" />
+                  </svg>
+                  <span>{showSummaryCards ? 'Hide' : 'Show'}</span>
+                </>
+              ) : (
+                <>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                  <span>Show</span>
+                </>
+              )}
+            </button>
+          </div>
           <div className="page-subtitle" style={{ marginTop: 4 }}>
             {isParty
               ? 'Aapke mukammal kaam ke bills aur factory se mili hui payments ka saaf hisaab'
@@ -733,7 +844,7 @@ export default function Payments() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <div className="payments-header-actions desktop-only-action" style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
           <button
             type="button"
             onClick={() => {
@@ -782,7 +893,7 @@ export default function Payments() {
           </button>
 
           {isAdmin && (
-            <div className="desktop-only-action">
+            <div>
               <button
                 className="btn btn-success"
                 onClick={() => {
@@ -870,14 +981,14 @@ export default function Payments() {
               {
                 label: 'Kul Kaam (Work Billed)',
                 value: partyStatementSummary.billed,
-                color: '#2563eb',
+                color: 'var(--primary-light, #2563eb)',
                 icon: '🧾',
                 note: 'Mukammal lots ka kul bill',
               },
               {
                 label: 'Wasool Shuda (Received)',
                 value: partyStatementSummary.paidFromAdmin,
-                color: '#16a34a',
+                color: 'var(--success, #16a34a)',
                 icon: '💵',
                 note: 'Factory se mili hui payments',
               },
@@ -886,10 +997,10 @@ export default function Payments() {
                 value: Math.abs(partyStatementSummary.due),
                 color:
                   partyStatementSummary.due > 0
-                    ? '#16a34a'
+                    ? 'var(--success, #16a34a)'
                     : partyStatementSummary.due < 0
-                      ? '#d97706'
-                      : '#64748b',
+                      ? 'var(--warning, #d97706)'
+                      : 'var(--text-muted, #64748b)',
                 icon:
                   partyStatementSummary.due > 0 ? '↗' : partyStatementSummary.due < 0 ? '↘' : '=',
                 note:
@@ -902,7 +1013,7 @@ export default function Payments() {
               {
                 label: 'Kul Records',
                 value: combinedRows.length,
-                color: '#6366f1',
+                color: 'var(--purple, #6366f1)',
                 icon: '📋',
                 isCount: true,
                 note: 'Bills aur payments ki tadaad',
@@ -1113,30 +1224,38 @@ export default function Payments() {
                 );
               })}
             </select>
-            {ownerNameFilter !== 'All' && (
-              <button
-                className="btn btn-secondary hide-print pl-toolbar-filter pl-toolbar-filter--ledger"
-                onClick={() => setShowOwnerLedger(true)}
-                title="View Owner Ledger"
+            <button
+              className="btn btn-secondary hide-print pl-toolbar-filter pl-toolbar-filter--ledger"
+              onClick={() => {
+                if (ownerNameFilter !== 'All') {
+                  setLedgerOwnerId(String(ownerNameFilter));
+                  setShowOwnerLedger(true);
+                } else if (businessOwnersSorted.length === 1) {
+                  setLedgerOwnerId(String(businessOwnersSorted[0].id ?? businessOwnersSorted[0]._id ?? ''));
+                  setShowOwnerLedger(true);
+                } else {
+                  setShowLedgerChooser(true);
+                }
+              }}
+              title="View Owner Ledger"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                style={{ flexShrink: 0 }}
               >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  style={{ flexShrink: 0 }}
-                >
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                  <polyline points="14 2 14 8 20 8" />
-                  <line x1="16" y1="13" x2="8" y2="13" />
-                  <line x1="16" y1="17" x2="8" y2="17" />
-                  <polyline points="10 9 9 9 8 9" />
-                </svg>
-                <span>View Ledger</span>
-              </button>
-            )}
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="16" y1="13" x2="8" y2="13" />
+                <line x1="16" y1="17" x2="8" y2="17" />
+                <polyline points="10 9 9 9 8 9" />
+              </svg>
+              <span>View Ledger</span>
+            </button>
           </>
         )}
         <DateRangeSelect
@@ -1393,6 +1512,23 @@ export default function Payments() {
                         <div className="table-cell-clamp-2" title={p.note || ''}>
                           {p.note || '—'}
                         </div>
+                        {!isParty && isPaymentLockedToOwnerBill(p) && p.billedInBillNo && p.billedInBillNo !== 'none' && (
+                          <div
+                            style={{
+                              fontSize: 10.5,
+                              color: '#3b82f6',
+                              marginTop: 3,
+                              fontWeight: 700,
+                              background: 'rgba(59, 130, 246, 0.1)',
+                              border: '1px solid rgba(59, 130, 246, 0.28)',
+                              display: 'inline-block',
+                              padding: '1px 6px',
+                              borderRadius: 999,
+                            }}
+                          >
+                            🧾 Bill #{p.billedInBillNo}
+                          </div>
+                        )}
                       </td>
                       <td
                         style={{
@@ -1440,12 +1576,18 @@ export default function Payments() {
                           <button
                             className="btn-icon"
                             onClick={() => handleDelete(p)}
-                            title="Delete payment"
+                            title={
+                              isPaymentLockedToOwnerBill(p)
+                                ? `Locked to Bill #${p.billedInBillNo || ''} — click for details`
+                                : 'Delete payment'
+                            }
                             disabled={!isAdmin || p._synthetic}
                             style={
                               !isAdmin || p._synthetic
                                 ? { opacity: 0.45, cursor: 'not-allowed' }
-                                : undefined
+                                : isPaymentLockedToOwnerBill(p)
+                                  ? { opacity: 0.55 }
+                                  : undefined
                             }
                           >
                             <svg
@@ -1621,6 +1763,23 @@ export default function Payments() {
                         Note: {p.note}
                       </div>
                     )}
+                    {!isParty && isPaymentLockedToOwnerBill(p) && p.billedInBillNo && p.billedInBillNo !== 'none' && (
+                      <div
+                        style={{
+                          fontSize: 10.5,
+                          color: '#3b82f6',
+                          marginTop: 4,
+                          fontWeight: 700,
+                          background: 'rgba(59, 130, 246, 0.1)',
+                          border: '1px solid rgba(59, 130, 246, 0.28)',
+                          display: 'inline-block',
+                          padding: '1px 7px',
+                          borderRadius: 999,
+                        }}
+                      >
+                        🧾 Bill #{p.billedInBillNo}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1630,8 +1789,15 @@ export default function Payments() {
                     <button
                       className="btn-icon"
                       onClick={() => handleDelete(p)}
-                      title="Delete payment"
-                      style={{ marginLeft: 'auto' }}
+                      title={
+                        isPaymentLockedToOwnerBill(p)
+                          ? `Locked to Bill #${p.billedInBillNo || ''} — click for details`
+                          : 'Delete payment'
+                      }
+                      style={{
+                        marginLeft: 'auto',
+                        ...(isPaymentLockedToOwnerBill(p) ? { opacity: 0.55 } : {}),
+                      }}
                     >
                       <svg
                         width="14"
@@ -2100,12 +2266,31 @@ export default function Payments() {
           </div>
         </Modal>
       )}
-      {showOwnerLedger && ownerNameFilter !== 'All' && (
+      {showLedgerChooser && (
+        <WorkspaceChooserModal
+          title="Owner Ledger — Workspace Chunein"
+          subtitle="Kis business / owner ka Ledger dekhna ya bill banana hai?"
+          workspaces={ledgerWorkspaceOptions}
+          mode="ledger"
+          onClose={() => setShowLedgerChooser(false)}
+          onSelect={(ws) => {
+            setShowLedgerChooser(false);
+            setLedgerOwnerId(String(ws.id));
+            setShowOwnerLedger(true);
+          }}
+        />
+      )}
+      {showOwnerLedger && (ledgerOwnerId || ownerNameFilter !== 'All') && (
         <OwnerLedgerModal
-          ownerId={ownerNameFilter}
-          ownerName={businessOwnerDisplayName(businessOwners.find(o => String(o.id ?? o._id) === String(ownerNameFilter)))}
+          ownerId={ledgerOwnerId || ownerNameFilter}
+          ownerName={businessOwnerDisplayName(
+            businessOwners.find((o) => String(o.id ?? o._id) === String(ledgerOwnerId || ownerNameFilter))
+          )}
           payments={reportingPayments}
           lots={reportingLots}
+          workspaceOptions={ledgerWorkspaceOptions}
+          onSwitchOwner={(nextId) => setLedgerOwnerId(String(nextId || ''))}
+          primaryOwnerId={String(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '')}
           onRefresh={() => refreshData?.({ force: true })}
           onClose={() => setShowOwnerLedger(false)}
         />

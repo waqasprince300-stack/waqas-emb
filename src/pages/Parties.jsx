@@ -226,7 +226,8 @@ function PartyForm({ initial, onSave, onClose, saving }) {
 }
 
 function formatMoney(n) {
-  return `₨${Number(n).toLocaleString()}`;
+  const num = Number(n) || 0;
+  return `${num < 0 ? '-' : ''}₨${Math.abs(num).toLocaleString()}`;
 }
 
 /** Party payment filter: match getLotStats (partyId preferred, else exact name). */
@@ -901,7 +902,7 @@ export default function Parties() {
             try {
               await apiService.restoreParty(id);
               setTrashedParties(prev => prev.filter(p => String(p._id) !== String(id)));
-              refreshData();
+              refreshData({ force: true });
               setActiveTab('active');
             } catch (err) {
               window.alert(err.message || 'Failed to restore party');
@@ -920,7 +921,7 @@ export default function Parties() {
             try {
               await apiService.restoreBusinessOwner(id);
               setTrashedOwners(prev => prev.filter(o => String(o._id) !== String(id)));
-              refreshData();
+              refreshData({ force: true });
               setActiveTab('active');
             } catch (err) {
               window.alert(err.message || 'Failed to restore workspace');

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useApp } from '../context/AppContext';
+import { useAppStatus } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 
 const TYPE_STYLES = {
@@ -24,7 +24,7 @@ const TYPE_STYLES = {
 };
 
 export default function PartyMotivationBanner() {
-  const { partyMotivation } = useApp();
+  const { partyMotivation } = useAppStatus();
   const { isParty, user } = useAuth();
   
   const [collapsed, setCollapsed] = useState(true);

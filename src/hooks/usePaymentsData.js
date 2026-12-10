@@ -1,21 +1,27 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { apiService } from '../services/api';
+import { businessOwnerIdToString } from '../utils/lotNormalizer';
 
 export const INITIAL_PAYMENTS = [];
 
 export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId }) {
-  const [payments, setPayments] = useState(INITIAL_PAYMENTS);
   const [adminReportingPayments, setAdminReportingPayments] = useState(INITIAL_PAYMENTS);
   const [partyCrossPayments, setPartyCrossPayments] = useState(INITIAL_PAYMENTS);
 
-  const isWithinActiveScope = useCallback(
-    (bizId) => {
-      const target = String(bizId ?? '').trim();
+  const payments = useMemo(() => {
+    if (userRole === 'admin') {
       const active = String(activeBusinessOwnerId ?? '').trim();
-      return !target || !active || target === active;
-    },
-    [activeBusinessOwnerId]
-  );
+      if (!active) return adminReportingPayments;
+      return adminReportingPayments.filter((p) => {
+        const target = businessOwnerIdToString(p?.businessOwnerId);
+        return !target || target === active;
+      });
+    }
+    if (userRole === 'party') {
+      return partyCrossPayments;
+    }
+    return INITIAL_PAYMENTS;
+  }, [userRole, activeBusinessOwnerId, adminReportingPayments, partyCrossPayments]);
 
   const addPayment = useCallback(
     async (p, opts = {}) => {
@@ -23,9 +29,6 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
       const payment = await trackWrite(
         apiService.createPayment({ ...p, amount: Number(p.amount) }, businessOwnerId)
       );
-      if (isWithinActiveScope(payment?.businessOwnerId ?? businessOwnerId)) {
-        setPayments((arr) => [...arr, payment]);
-      }
       if (userRole === 'admin') {
         setAdminReportingPayments((arr) => [...arr, payment]);
       }
@@ -34,7 +37,7 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
       }
       return payment;
     },
-    [trackWrite, userRole, isWithinActiveScope]
+    [trackWrite, userRole]
   );
 
   const updatePayment = useCallback(
@@ -46,11 +49,6 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
       const idStr = String(id);
       const applyUpdate = (arr) =>
         arr.map((x) => (String(x.id || x._id) === idStr ? { ...x, ...updated } : x));
-      if (isWithinActiveScope(updated?.businessOwnerId ?? businessOwnerId)) {
-        setPayments(applyUpdate);
-      } else {
-        setPayments((arr) => arr.filter((x) => String(x.id || x._id) !== idStr));
-      }
       if (userRole === 'admin') {
         setAdminReportingPayments(applyUpdate);
       }
@@ -59,7 +57,7 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
       }
       return updated;
     },
-    [trackWrite, userRole, isWithinActiveScope]
+    [trackWrite, userRole]
   );
 
   const deletePayment = useCallback(
@@ -67,7 +65,6 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
       const { businessOwnerId } = opts;
       await trackWrite(apiService.deletePayment(id, businessOwnerId));
       const idStr = String(id);
-      setPayments((arr) => arr.filter((x) => String(x.id || x._id) !== idStr));
       if (userRole === 'admin') {
         setAdminReportingPayments((arr) => arr.filter((x) => String(x.id || x._id) !== idStr));
       }
@@ -80,7 +77,6 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
 
   return {
     payments,
-    setPayments,
     adminReportingPayments,
     setAdminReportingPayments,
     partyCrossPayments,

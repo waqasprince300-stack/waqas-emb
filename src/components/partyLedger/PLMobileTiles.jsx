@@ -158,7 +158,7 @@ export default function PLMobileTiles({
                     />
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                       {displayStatus !== 'Pending' && renderLotPicturesButton(l, pe)}
-                      {displayStatus !== 'Completed' && !(displayStatus === 'Pending' && isParty) && (
+                      {!(displayStatus === 'Completed' && isParty) && !(displayStatus === 'Pending' && isParty) && (
                         <button
                           type="button"
                           className="btn-tile-action"
@@ -223,11 +223,11 @@ export default function PLMobileTiles({
                 </div>
               </div>
 
-              <div className="lot-tile-footer" style={{ justifyContent: 'flex-end' }}>
-                {displayStatus !== 'Completed' && displayStatus !== 'Pending review' && !(displayStatus === 'Pending' && isParty) && (
+              {displayStatus !== 'Completed' && displayStatus !== 'Pending review' && !(displayStatus === 'Pending' && isParty) && (
+                <div className="lot-tile-footer" style={{ justifyContent: 'flex-end' }}>
                   <select
                     className="form-select"
-                    style={{ fontSize: 12, padding: '4px 8px', borderRadius: 6, width: '100%', maxWidth: '100%', textAlign: 'center' }}
+                    style={{ padding: '4px 8px', borderRadius: 6, width: '100%', maxWidth: '100%', textAlign: 'center' }}
                     value={displayStatus === 'Rejected' ? 'Rejected' : displayStatus}
                     onChange={(e) => handleRowStatusChange(l, e.target.value)}
                   >
@@ -247,8 +247,8 @@ export default function PLMobileTiles({
                     ) : null}
                     <option value="Completed">{isParty ? 'Submit for review' : 'Completed'}</option>
                   </select>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           );
         })

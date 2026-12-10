@@ -16,6 +16,8 @@ import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
 export default function OwnerBillsListModal({
   ownerId,
   ownerName,
+  workspaceOptions = [],
+  onSwitchOwner = null,
   onClose,
   onSelectBill,
   onCreateNew,
@@ -23,6 +25,7 @@ export default function OwnerBillsListModal({
 }) {
   const [bills, setBills] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState(null);
 
   const loadBills = useCallback(async () => {
     setLoading(true);
@@ -41,6 +44,8 @@ export default function OwnerBillsListModal({
   }, [loadBills]);
 
   const handleDelete = async (b) => {
+    const billId = String(b?.id || b?._id || '');
+    if (deletingId || !billId) return;
     const hasNewerBills = bills.some(
       (other) =>
         Number(other.bookNo || 1) > Number(b.bookNo || 1) ||
@@ -60,25 +65,32 @@ export default function OwnerBillsListModal({
     });
 
     if (res.isConfirmed) {
+      setDeletingId(billId);
       try {
-        await apiService.deleteOwnerBill(b.id || b._id, ownerId);
+        const delRes = await apiService.deleteOwnerBill(billId, ownerId);
         clearOwnerBillsSessionCache(ownerId);
+        const cascadedList = Array.isArray(delRes?.cascadedBillNos) ? delRes.cascadedBillNos : [];
         Swal.fire({
           toast: true,
           position: 'top-end',
           icon: 'success',
           title: `Bill #${b.billNo} deleted`,
+          ...(cascadedList.length > 0
+            ? { text: `Agle ${cascadedList.length} chained bills (#${cascadedList.join(', #')}) ka Sabqa Baqaya update ho gaya.` }
+            : {}),
           showConfirmButton: false,
-          timer: 2000,
+          timer: cascadedList.length > 0 ? 3200 : 2000,
         });
         loadBills();
-        onBillDeleted?.(b);
+        onBillDeleted?.(b, ownerId);
       } catch (err) {
         Swal.fire({
           icon: 'error',
           title: 'Could not delete bill',
           text: err?.message || 'Please try again.',
         });
+      } finally {
+        setDeletingId(null);
       }
     }
   };
@@ -91,6 +103,44 @@ export default function OwnerBillsListModal({
       onClose={onClose}
     >
       <div style={{ padding: '0 0 8px' }}>
+        {workspaceOptions.length > 1 && onSwitchOwner && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '8px 12px',
+              marginBottom: 12,
+              borderRadius: 8,
+              background: 'var(--primary-bg, rgba(59, 130, 246, 0.08))',
+              border: '1px solid var(--border)',
+            }}
+          >
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+              Workspace / Owner Bill Book:
+            </span>
+            <select
+              className="form-select"
+              value={String(ownerId || '')}
+              onChange={(e) => onSwitchOwner(e.target.value)}
+              style={{
+                width: 'auto',
+                minWidth: 190,
+                padding: '4px 28px 4px 10px',
+                fontSize: 12.5,
+                fontWeight: 700,
+              }}
+            >
+              {workspaceOptions.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
           <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
             Total <strong>{bills.length}</strong> bills recorded
@@ -215,11 +265,19 @@ export default function OwnerBillsListModal({
                           <button
                             type="button"
                             className="btn-icon"
+                            disabled={Boolean(deletingId)}
                             onClick={() => handleDelete(b)}
                             title="Delete Bill"
-                            style={{ color: 'var(--danger, #dc2626)', cursor: 'pointer', background: 'transparent', border: 'none', padding: '2px 4px' }}
+                            style={{
+                              color: 'var(--danger, #dc2626)',
+                              cursor: deletingId ? 'not-allowed' : 'pointer',
+                              opacity: deletingId ? 0.5 : 1,
+                              background: 'transparent',
+                              border: 'none',
+                              padding: '2px 4px',
+                            }}
                           >
-                            🗑️
+                            {deletingId === String(b.id || b._id) ? '…' : '🗑️'}
                           </button>
                         </div>
                       </td>
@@ -290,10 +348,11 @@ export default function OwnerBillsListModal({
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
+                      disabled={Boolean(deletingId)}
                       onClick={() => handleDelete(b)}
                       style={{ fontSize: 12, padding: '4px 10px' }}
                     >
-                      🗑️ Delete
+                      {deletingId === String(b.id || b._id) ? 'Deleting…' : '🗑️ Delete'}
                     </button>
                   </div>
                 </div>

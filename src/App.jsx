@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { BrowserRouter, Navigate, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
-import { AppProvider, useApp } from './context/AppContext';
+import { BrowserRouter, Navigate, Routes, Route, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { AppProvider, useApp, useAppStatus } from './context/AppContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Sidebar from './components/Sidebar';
 import LoaderDashboard from './components/LoaderDashboard';
@@ -8,7 +8,7 @@ import NotificationBell, { LotNotificationListener } from './components/Notifica
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeProvider } from './context/ThemeContext';
 import ThemeToggle from './components/ThemeToggle';
-import { usePushNotifications } from './hooks/usePushNotifications';
+import { PushNotificationsProvider } from './hooks/usePushNotifications';
 import IosInstallPrompt from './components/IosInstallPrompt';
 import MarqueeBanner from './components/MarqueeBanner';
 import BroadcastModal from './components/BroadcastModal';
@@ -34,22 +34,38 @@ const PersonalKhataAccount = lazy(() => import('./pages/PersonalKhataAccount'));
 const PersonalKhataShared = lazy(() => import('./pages/PersonalKhataShared'));
 const UpgradeAccount = lazy(() => import('./pages/UpgradeAccount'));
 
-function PersonalKhataAccessibleRoute({ sidebarOpen, setSidebarOpen }) {
+function PersonalKhataPage() {
   const { isAuthenticated } = useAuth();
-  const body = <PersonalKhata standalone={!isAuthenticated} />;
-  return isAuthenticated ? (
+  return <PersonalKhata standalone={!isAuthenticated} />;
+}
+
+function AppShellRoute({ sidebarOpen, setSidebarOpen }) {
+  const { isAuthenticated } = useAuth();
+  const { pathname } = useLocation();
+  const isKhataRoute = pathname.startsWith('/personal-khata');
+
+  if (!isAuthenticated) {
+    if (isKhataRoute) {
+      return (
+        <div className="pk-standalone-shell">
+          <Outlet />
+        </div>
+      );
+    }
+    return <Navigate to="/login" replace />;
+  }
+
+  return (
     <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-      {body}
+      <Outlet />
     </Layout>
-  ) : (
-    <div className="pk-standalone-shell">{body}</div>
   );
 }
 
 function Layout({ children, sidebarOpen, setSidebarOpen }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, isAdmin } = useAuth();
+  const { isAdmin } = useAuth();
   const [broadcastModalOpen, setBroadcastModalOpen] = useState(false);
 
   useEffect(() => {
@@ -110,6 +126,8 @@ function Layout({ children, sidebarOpen, setSidebarOpen }) {
         aria-hidden="true"
         onClick={() => setSidebarOpen(false)}
       />
+
+      <div className="app-mobile-topbar-backdrop" aria-hidden="true" />
 
       <button
         type="button"
@@ -177,7 +195,9 @@ function Layout({ children, sidebarOpen, setSidebarOpen }) {
               </div>
             }
           >
-            {children}
+            <div key={location.pathname} className="route-page-transition">
+              {children}
+            </div>
           </Suspense>
         </div>
       </main>
@@ -269,36 +289,23 @@ function RouteChangeRefresher() {
 function RouteChangeNotificationClearer() {
   const { pathname, search } = useLocation();
   const { isAdmin, isParty, isAuthenticated } = useAuth();
-  const { markNotificationsReadByContext } = useApp();
+  const { markNotificationsReadByContext } = useAppStatus();
 
   useEffect(() => {
     if (!isAuthenticated || !markNotificationsReadByContext) return;
     const params = new URLSearchParams(search);
     const lotId = params.get('lotId') || '';
 
-    // If specific lotId in query, mark its notification as read
-    if (lotId) {
-      markNotificationsReadByContext({ lotId });
-    }
-
-    // 1. Admin opens Review Lots
     if (isAdmin && pathname === '/review-lots') {
       markNotificationsReadByContext({ category: 'review_lots', lotId });
-    }
-
-    // 2. Admin opens Party Ledger for bill review
-    if (isAdmin && pathname === '/party-ledger' && params.get('billReview') === '1') {
+    } else if (isAdmin && pathname === '/party-ledger' && params.get('billReview') === '1') {
       markNotificationsReadByContext({ category: 'bill_revision', lotId });
-    }
-
-    // 3. Party user opens Party Ledger (My Lots)
-    if (isParty && pathname === '/party-ledger') {
+    } else if (isParty && pathname === '/party-ledger') {
       markNotificationsReadByContext({ category: 'party_ledger', lotId });
-    }
-
-    // 4. Party user opens Payments
-    if (isParty && pathname === '/payments') {
-      markNotificationsReadByContext({ category: 'payments' });
+    } else if (isParty && pathname === '/payments') {
+      markNotificationsReadByContext({ category: 'payments', lotId });
+    } else if (lotId) {
+      markNotificationsReadByContext({ lotId });
     }
   }, [pathname, search, isAdmin, isParty, isAuthenticated, markNotificationsReadByContext]);
 
@@ -351,7 +358,7 @@ function BootstrapErrorBanner() {
 }
 
 function BackgroundRefreshIndicator() {
-  const { backgroundRefreshing } = useApp();
+  const { backgroundRefreshing } = useAppStatus();
   if (!backgroundRefreshing) return null;
   return (
     <div
@@ -390,14 +397,13 @@ function BackgroundRefreshIndicator() {
 
 function AppRoutes() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const { isAuthenticated } = useAuth();
-  usePushNotifications({ isAuthenticated });
+  const { isAuthenticated, user } = useAuth();
 
   useEffect(() => {
     if (isAuthenticated) {
-      preloadCoreRoutes();
+      preloadCoreRoutes(user?.role);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, user?.role]);
 
   return (
     <SuperAdminShell>
@@ -429,116 +435,84 @@ function AppRoutes() {
           <Route path="/personal-khata/account" element={<PersonalKhataAccount />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password/:token" element={<ResetPassword />} />
-          <Route
-            path="/"
-            element={
-              <RequireAuth>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <Dashboard />
-                </Layout>
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/ghausia"
-            element={
-              <RequireAuth adminOnly>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <GhausiaCollection />
-                </Layout>
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/party-ledger"
-            element={
-              <RequireAuth>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <PartyLedger />
-                </Layout>
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/parties"
-            element={
-              <RequireAuth adminOnly>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <Parties />
-                </Layout>
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/payments"
-            element={
-              <RequireAuth>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <Payments />
-                </Layout>
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/rate-calculations"
-            element={
-              <RequireAuth>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <RateCalculations />
-                </Layout>
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/users"
-            element={
-              <RequireAuth adminOnly>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <UserApprovals />
-                </Layout>
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/review-lots"
-            element={
-              <RequireAuth adminOnly>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <ReviewLots />
-                </Layout>
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/super-admin/pending-admins"
-            element={
-              <RequireSuperAdminAuth>
-                <Layout sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen}>
-                  <SuperAdminApprovals />
-                </Layout>
-              </RequireSuperAdminAuth>
-            }
-          />
           <Route path="/personal-khata/shared" element={<PersonalKhataShared />} />
           <Route path="/personal-khata/upgrade" element={<UpgradeAccount />} />
-          <Route
-            path="/personal-khata"
-            element={
-              <PersonalKhataAccessibleRoute
-                sidebarOpen={sidebarOpen}
-                setSidebarOpen={setSidebarOpen}
-              />
-            }
-          />
-          <Route
-            path="/personal-khata/contact/:contactId"
-            element={
-              <PersonalKhataAccessibleRoute
-                sidebarOpen={sidebarOpen}
-                setSidebarOpen={setSidebarOpen}
-              />
-            }
-          />
+          <Route element={<AppShellRoute sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />}>
+            <Route
+              path="/"
+              element={
+                <RequireAuth>
+                  <Dashboard />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/ghausia"
+              element={
+                <RequireAuth adminOnly>
+                  <GhausiaCollection />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/party-ledger"
+              element={
+                <RequireAuth>
+                  <PartyLedger />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/parties"
+              element={
+                <RequireAuth adminOnly>
+                  <Parties />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/payments"
+              element={
+                <RequireAuth>
+                  <Payments />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/rate-calculations"
+              element={
+                <RequireAuth>
+                  <RateCalculations />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/users"
+              element={
+                <RequireAuth adminOnly>
+                  <UserApprovals />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/review-lots"
+              element={
+                <RequireAuth adminOnly>
+                  <ReviewLots />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/super-admin/pending-admins"
+              element={
+                <RequireSuperAdminAuth>
+                  <SuperAdminApprovals />
+                </RequireSuperAdminAuth>
+              }
+            />
+            <Route path="/personal-khata" element={<PersonalKhataPage />} />
+            <Route path="/personal-khata/contact/:contactId" element={<PersonalKhataPage />} />
+          </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </ErrorBoundary>
@@ -551,11 +525,13 @@ export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <AppProvider>
-          <BrowserRouter>
-            <AppRoutes />
-          </BrowserRouter>
-        </AppProvider>
+        <PushNotificationsProvider>
+          <AppProvider>
+            <BrowserRouter>
+              <AppRoutes />
+            </BrowserRouter>
+          </AppProvider>
+        </PushNotificationsProvider>
       </AuthProvider>
     </ThemeProvider>
   );

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
-import { useApp } from '../context/AppContext';
+import { useAppStatus } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { formatDisplayDateTime } from '../utils/dateFilters';
 import usePushNotifications from '../hooks/usePushNotifications';
@@ -48,7 +48,7 @@ export default function NotificationBell() {
     refreshNotifications,
     markNotificationRead,
     markAllNotificationsRead,
-  } = useApp();
+  } = useAppStatus();
   const {
     isSupported: pushSupported,
     isSubscribed: pushSubscribed,
@@ -154,7 +154,7 @@ export default function NotificationBell() {
               padding: '0 4px',
               borderRadius: 999,
               background: 'var(--danger, #ef4444)',
-              color: 'var(--card-bg, #ffffff)',
+              color: 'var(--on-danger-text, #ffffff)',
               fontSize: 10,
               fontWeight: 700,
               lineHeight: '16px',
@@ -301,7 +301,7 @@ export default function NotificationBell() {
                     style={{
                       border: 'none',
                       background: 'var(--primary, #3b82f6)',
-                      color: '#fff',
+                      color: 'var(--primary-text, #ffffff)',
                       borderRadius: 6,
                       padding: '4px 10px',
                       fontSize: 11.5,
@@ -327,15 +327,17 @@ export default function NotificationBell() {
  */
 export function LotNotificationListener() {
   const { isAdmin, isParty, user } = useAuth();
-  const { pendingLotNotice, clearPendingLotNotice, refreshNotifications } = useApp();
+  const { pendingLotNotice, clearPendingLotNotice, refreshNotifications } = useAppStatus();
   const navigate = useNavigate();
   const shownRef = useRef('');
+  const ownToastOpenRef = useRef(false);
 
   useEffect(() => {
     if (!pendingLotNotice) {
-      if (typeof Swal !== 'undefined' && Swal.isVisible()) {
+      if (ownToastOpenRef.current && typeof Swal !== 'undefined' && Swal.isVisible()) {
         Swal.close();
       }
+      ownToastOpenRef.current = false;
       return;
     }
     const key = `${pendingLotNotice.action}:${pendingLotNotice.lotId}:${pendingLotNotice.at || ''}`;
@@ -422,6 +424,7 @@ export function LotNotificationListener() {
           ? `/party-ledger?lotId=${encodeURIComponent(pendingLotNotice.lotId)}`
           : '');
 
+    ownToastOpenRef.current = true;
     Swal.fire({
       toast: true,
       position: 'top-end',
@@ -444,6 +447,7 @@ export function LotNotificationListener() {
       timer: 12000,
       timerProgressBar: true,
     }).then((result) => {
+      ownToastOpenRef.current = false;
       clearPendingLotNotice?.();
       if (result.isConfirmed && linkPath.startsWith('/')) {
         navigate(linkPath);

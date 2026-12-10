@@ -27,11 +27,14 @@ export default function PartyPickerSelect({
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  // Lock body scroll when open
+  // Lock body scroll when open (preserve any pre-existing outer modal lock)
   useEffect(() => {
     if (isOpen) {
+      const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
-      return () => { document.body.style.overflow = ''; };
+      return () => {
+        document.body.style.overflow = prevOverflow;
+      };
     }
   }, [isOpen]);
 
@@ -102,7 +105,7 @@ export default function PartyPickerSelect({
         style={style}
       >
         <span className="party-picker-label">Party:</span>
-        <span className={`party-picker-value${!selectedParty ? ' placeholder' : ''}`}>
+        <span className={`party-picker-value${!selectedParty && !isDeletedParty ? ' placeholder' : ''}`}>
           {displayText}
         </span>
         <svg className="party-picker-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -135,6 +138,16 @@ export default function PartyPickerSelect({
                   <span>— None —</span>
                   {!value && <CheckIcon />}
                 </button>
+                {isDeletedParty && (
+                  <button
+                    type="button"
+                    className="party-picker-option selected"
+                    onClick={() => handleSelect(value)}
+                  >
+                    <span>{fallbackName || 'Unknown (Deleted)'}</span>
+                    <CheckIcon />
+                  </button>
+                )}
                 {parties.map((p) => {
                   const isSel = String(p.id) === String(value);
                   return (

@@ -1,6 +1,11 @@
 import React from 'react';
 import { formatLakhCrore } from '../../utils/numberToWords';
 
+const fmtSignedMoney = (n) => {
+  const num = Number(n) || 0;
+  return `${num < 0 ? '-' : ''}₨${Math.abs(num).toLocaleString()}`;
+};
+
 /**
  * PLSummaryCards — Renders the summary stat cards grid for Party Ledger.
  * Pure render component — all data comes from props.
@@ -87,7 +92,7 @@ export default function PLSummaryCards({ totals, partyBalanceInfo, isParty }) {
               ? `balance (${isParty ? 'owed to you' : 'still payable'})`
               : '(advance)'
             }`,
-          value: `₨${(partyBalanceInfo?.completedNet ?? 0).toLocaleString()}`,
+          value: fmtSignedMoney(partyBalanceInfo?.completedNet ?? 0),
           numValue: partyBalanceInfo?.completedNet,
           color: `${(partyBalanceInfo?.completedNet ?? 0) >= 0 ? 'var(--success, #0f766e)' : 'var(--danger, #dc2626)'}`,
           sub: isParty 
@@ -102,7 +107,7 @@ export default function PLSummaryCards({ totals, partyBalanceInfo, isParty }) {
               ? `(${isParty ? 'owed to you' : 'still payable'})`
               : '(advance)'
             }`,
-          value: `₨${(partyBalanceInfo?.balance ?? 0).toLocaleString()}`,
+          value: fmtSignedMoney(partyBalanceInfo?.balance ?? 0),
           numValue: partyBalanceInfo?.balance,
           color: `${(partyBalanceInfo?.balance ?? 0) >= 0 ? 'var(--success, #0f766e)' : 'var(--danger, #dc2626)'}`,
           sub: 'Overall ledger (Status filter does not change these totals).',

@@ -25,6 +25,7 @@ import {
   compareWorkspaceLots,
   compareBillableLotsNewestFirst,
   formatDisplayDate,
+  parseDateValue,
   toLocalYmd,
 } from '../utils/dateFilters';
 import { workspaceDisplayTitleForLot } from '../utils/businessWorkspace';
@@ -61,6 +62,14 @@ import PaymentModal from '../components/ghausia/PaymentModal';
 import CompleteBillModal from '../components/ghausia/CompleteBillModal';
 import OwnerBillModal from '../components/ledger/OwnerBillModal';
 import OwnerBillsListModal from '../components/ledger/OwnerBillsListModal';
+import WorkspaceChooserModal from '../components/ledger/WorkspaceChooserModal';
+import { ownerSettledAmountForLot } from '../utils/lotKeyHelpers';
+import { isAutoOwnerLotSettlement, isOwnerPartyMatch } from '../utils/paymentDisplay';
+import {
+  computeWorkspaceOwnerReceivable,
+  tallyTimestampInfo,
+  parseTallyBaqayaAmount,
+} from '../utils/ownerReceivable';
 import useDebounce from '../hooks/useDebounce';
 import apiService from '../services/api';
 
@@ -86,6 +95,7 @@ export default function GhausiaCollection() {
     activeBusinessOwnerId,
     businessOwners,
     viewAllWorkspaces,
+    selectAllWorkspacesView,
     refreshData,
     markLotsBilledLocally,
     revertLotsBilledLocally,
@@ -170,6 +180,9 @@ export default function GhausiaCollection() {
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
+    if (params.get('viewAll') === '1' && businessOwners?.length > 1) {
+      selectAllWorkspacesView?.();
+    }
     if (params.get('action') === 'new') {
       setModal('form');
     }
@@ -191,7 +204,7 @@ export default function GhausiaCollection() {
         stuckParam.split(',').map((s) => s.trim()).filter(Boolean)
       );
     }
-  }, [location.search]);
+  }, [location.search, businessOwners?.length, selectAllWorkspacesView]);
 
   const effectiveCollectionLots = useMemo(() => {
     if (!Object.keys(optimisticCompletions).length) return collectionLots;
@@ -693,16 +706,38 @@ export default function GhausiaCollection() {
   const [showBillsHistoryModal, setShowBillsHistoryModal] = useState(false);
   const [selectedBillToView, setSelectedBillToView] = useState(null);
   const [returnToBillsHistory, setReturnToBillsHistory] = useState(false);
+  const [billableWorkspaceFilter, setBillableWorkspaceFilter] = useState('all');
+  const [billTargetOwnerId, setBillTargetOwnerId] = useState('');
+  const [workspaceChooserMode, setWorkspaceChooserMode] = useState(null);
+
+  useEffect(() => {
+    setBillableWorkspaceFilter('all');
+  }, [viewAllWorkspaces, activeBusinessOwnerId]);
+
+  const primaryOwnerId = useMemo(
+    () =>
+      businessOwners && businessOwners.length > 0
+        ? String(businessOwners[0].id || businessOwners[0]._id || '').trim()
+        : '',
+    [businessOwners]
+  );
 
   const activeBillOwnerId = useMemo(() => {
     if (!viewAllWorkspaces && activeBusinessOwnerId) {
       return String(activeBusinessOwnerId);
     }
-    if (businessOwners && businessOwners.length > 0) {
-      return String(businessOwners[0].id || businessOwners[0]._id);
-    }
-    return '';
-  }, [viewAllWorkspaces, activeBusinessOwnerId, businessOwners]);
+    if (billTargetOwnerId) return String(billTargetOwnerId);
+    return primaryOwnerId;
+  }, [viewAllWorkspaces, activeBusinessOwnerId, billTargetOwnerId, primaryOwnerId]);
+
+  const modalOwnerId = useMemo(() => {
+    const billBiz = String(
+      selectedBillToView?.businessOwnerId?._id ?? selectedBillToView?.businessOwnerId ?? ''
+    ).trim();
+    if (billBiz) return billBiz;
+    if (viewAllWorkspaces && billTargetOwnerId) return String(billTargetOwnerId);
+    return activeBillOwnerId;
+  }, [selectedBillToView, viewAllWorkspaces, billTargetOwnerId, activeBillOwnerId]);
 
   // Synchronous cache lookup so there is ZERO flash of stale amount on page load / navigation
   const [ownerBills, setOwnerBills] = useState(() => {
@@ -735,7 +770,44 @@ export default function GhausiaCollection() {
     return null;
   });
 
+  const [allWorkspaceBillsMap, setAllWorkspaceBillsMap] = useState({});
+
   const fetchOwnerBills = useCallback(async () => {
+    if (viewAllWorkspaces && businessOwners && businessOwners.length > 1) {
+      try {
+        const entries = await Promise.all(
+          businessOwners.map(async (o) => {
+            const oid = String(o.id || o._id);
+            try {
+              const res = await apiService.getOwnerBills(oid);
+              const bList = res?.bills || [];
+              const bDefs = res?.nextDefaults || null;
+              try {
+                sessionStorage.setItem(ownerBillsCacheKey(oid), JSON.stringify(bList));
+                sessionStorage.setItem(ownerDefaultsCacheKey(oid), JSON.stringify(bDefs));
+              } catch (cacheErr) {
+                console.warn('Owner bill cache skipped:', cacheErr?.message || cacheErr);
+              }
+              return [oid, { bills: bList, defaults: bDefs }];
+            } catch (_) {
+              return [oid, null];
+            }
+          })
+        );
+        const nextMap = {};
+        for (const [oid, val] of entries) {
+          if (val) nextMap[oid] = val;
+        }
+        setAllWorkspaceBillsMap(nextMap);
+        if (activeBillOwnerId && nextMap[activeBillOwnerId]) {
+          setOwnerBills(nextMap[activeBillOwnerId].bills);
+          setOwnerBillsDefaults(nextMap[activeBillOwnerId].defaults);
+        }
+      } catch (_) {
+        // ignore
+      }
+      return;
+    }
     if (!activeBillOwnerId) {
       setOwnerBills([]);
       setOwnerBillsDefaults(null);
@@ -756,7 +828,7 @@ export default function GhausiaCollection() {
     } catch (_) {
       // Ignore background bill sync errors silently
     }
-  }, [activeBillOwnerId]);
+  }, [activeBillOwnerId, viewAllWorkspaces, businessOwners]);
 
   useEffect(() => {
     try {
@@ -790,51 +862,161 @@ export default function GhausiaCollection() {
     [effectiveCollectionLots, activeBillOwnerId, viewAllWorkspaces]
   );
 
-  const activeBillOwnerName = useMemo(() => {
+  const getOwnerSettledAmount = useCallback(
+    (lot) => ownerSettledAmountForLot(lot, payments, primaryOwnerId),
+    [payments, primaryOwnerId]
+  );
+
+  const getOwnerUnpaidBalance = useCallback(
+    (lot) => {
+      const expectedAmount = getBusinessBillAmount(lot);
+      const totalSettled = getOwnerSettledAmount(lot);
+      return Math.max(0, expectedAmount - totalSettled);
+    },
+    [getOwnerSettledAmount]
+  );
+
+  const modalOwnerWorkspace = useMemo(
+    () => (businessOwners || []).find((o) => String(o.id || o._id) === String(modalOwnerId)) || null,
+    [businessOwners, modalOwnerId]
+  );
+
+  const modalOwnerName = useMemo(() => {
+    if (modalOwnerWorkspace?.name) return modalOwnerWorkspace.name;
     if (!viewAllWorkspaces && activeWorkspace?.name && activeWorkspace.name !== 'All workspaces') {
       return activeWorkspace.name;
     }
-    const matched = businessOwners?.find(
-      (o) => String(o.id || o._id) === String(activeBillOwnerId)
-    );
-    return matched?.name || 'Owner';
-  }, [viewAllWorkspaces, activeWorkspace, businessOwners, activeBillOwnerId]);
+    return 'Owner';
+  }, [modalOwnerWorkspace, viewAllWorkspaces, activeWorkspace]);
+
+  const modalOwnerBills = useMemo(() => {
+    if (viewAllWorkspaces && modalOwnerId && allWorkspaceBillsMap[modalOwnerId]?.bills) {
+      return allWorkspaceBillsMap[modalOwnerId].bills;
+    }
+    if (modalOwnerId && modalOwnerId === activeBillOwnerId && ownerBills.length > 0) {
+      return ownerBills;
+    }
+    if (modalOwnerId) {
+      try {
+        const cached = sessionStorage.getItem(ownerBillsCacheKey(modalOwnerId));
+        if (cached) return JSON.parse(cached);
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    return ownerBills;
+  }, [viewAllWorkspaces, modalOwnerId, activeBillOwnerId, allWorkspaceBillsMap, ownerBills]);
+
+  const modalFirstBillAnchorMs = useMemo(() => {
+    const finalized = (modalOwnerBills || []).filter((b) => b.status !== 'draft');
+    const times = finalized
+      .map((b) => parseDateValue(b.createdAt || b.date)?.getTime() || 0)
+      .filter((t) => Number.isFinite(t) && t > 0);
+    return times.length > 0 ? Math.min(...times) : null;
+  }, [modalOwnerBills]);
+
+  const modalInitialPreviousBalance = useMemo(() => {
+    const finalized = (modalOwnerBills || []).filter((b) => b.status !== 'draft');
+    if (finalized.length > 0) {
+      const sorted = [...finalized].sort((a, b) => {
+        const bd = Number(b.bookNo || 1) - Number(a.bookNo || 1);
+        if (bd !== 0) return bd;
+        return Number(b.billNo || 0) - Number(a.billNo || 0);
+      });
+      if (sorted[0]?.grandTotalBaqaya != null) {
+        return Number(sorted[0].grandTotalBaqaya);
+      }
+    }
+    const tallyPayments = (effectivePayments || []).filter((p) => {
+      const pBiz = String(p.businessOwnerId || p.ownerWorkspaceId || '').trim();
+      const matchesBiz = !modalOwnerId
+        ? true
+        : pBiz
+          ? pBiz === String(modalOwnerId)
+          : String(modalOwnerId) === primaryOwnerId;
+      return p.type === 'Tally' && matchesBiz;
+    });
+    const sortedTally = [...tallyPayments].sort((a, b) => {
+      const ia = tallyTimestampInfo(a);
+      const ib = tallyTimestampInfo(b);
+      if (ib.sortMs !== ia.sortMs) return ib.sortMs - ia.sortMs;
+      return ib.createdMs - ia.createdMs;
+    });
+    for (const t of sortedTally) {
+      const amt = parseTallyBaqayaAmount(t);
+      if (amt != null) return amt;
+    }
+    return 0;
+  }, [modalOwnerBills, effectivePayments, modalOwnerId, primaryOwnerId]);
 
   const ownerPaymentsForBill = useMemo(() => {
-    const bizNameLower = String(activeWorkspace?.name || '').trim().toLowerCase();
-    const ownerNameLower = String(activeBillOwnerName || '').trim().toLowerCase();
-    const firstOwnerId = businessOwners?.[0] ? String(businessOwners[0].id || businessOwners[0]._id) : '';
+    const ownerNameLower = String(modalOwnerName || '').trim().toLowerCase();
     return payments.filter((p) => {
-      const isReceived = p.type === 'Received';
-      if (!isReceived) return false;
-      const partyLower = String(p.party || '').trim().toLowerCase();
-      const isOwnerParty =
-        partyLower === 'owner' ||
-        partyLower === '' ||
-        (bizNameLower && bizNameLower !== 'all workspaces' && partyLower === bizNameLower) ||
-        (ownerNameLower && ownerNameLower !== 'owner' && partyLower === ownerNameLower);
+      if (p.type !== 'Received') return false;
+      const isOwnerParty = isOwnerPartyMatch(p, {
+        allowEmpty: true,
+        ownerName: ownerNameLower,
+      });
+      const pBiz = String(p.businessOwnerId?._id ?? p.businessOwnerId ?? '').trim();
       const matchesBiz =
-        !activeBillOwnerId ||
-        (p.businessOwnerId
-          ? String(p.businessOwnerId) === String(activeBillOwnerId)
-          : (businessOwners.length <= 1 || String(activeBillOwnerId) === firstOwnerId));
+        !modalOwnerId ||
+        (pBiz
+          ? pBiz === String(modalOwnerId)
+          : businessOwners.length <= 1 || String(modalOwnerId) === primaryOwnerId);
       return isOwnerParty && matchesBiz;
     });
-  }, [payments, activeWorkspace, activeBillOwnerId, activeBillOwnerName, businessOwners]);
+  }, [payments, modalOwnerId, modalOwnerName, businessOwners.length, primaryOwnerId]);
 
-  const allWorkspaceBillableLots = useMemo(
-    () =>
-      billable.filter(
-        (l) =>
-          !activeBillOwnerId ||
-          !l.businessOwnerId ||
-          String(l.businessOwnerId) === String(activeBillOwnerId)
-      ),
-    [billable, activeBillOwnerId]
-  );
+  const allWorkspaceBillableLots = useMemo(() => {
+    const isTargetPrimary = !modalOwnerId || String(modalOwnerId) === primaryOwnerId;
+    return billable
+      .filter((l) =>
+        !modalOwnerId ||
+        !l.businessOwnerId ||
+        String(l.businessOwnerId) === String(modalOwnerId) ||
+        (!l.businessOwnerId && isTargetPrimary)
+      )
+      .map((l) => ({
+        ...l,
+        _ownerSettledAmount: getOwnerSettledAmount(l),
+      }));
+  }, [billable, modalOwnerId, primaryOwnerId, getOwnerSettledAmount]);
+
+  const directCompletedUnbilledForModal = useMemo(() => {
+    const isTargetPrimary = !modalOwnerId || String(modalOwnerId) === primaryOwnerId;
+    return effectiveCollectionLots
+      .filter((l) => {
+        if (String(l.status || '').toLowerCase().trim() !== 'completed') return false;
+        if (l.ownerBillId || l.billedInBillNo) return false;
+        if (checkIsCombinedDupatta(l)) return false;
+        const lBiz = String(l.businessOwnerId || '').trim();
+        const matchesBiz = !modalOwnerId
+          ? true
+          : lBiz
+            ? lBiz === String(modalOwnerId)
+            : isTargetPrimary;
+        if (!matchesBiz) return false;
+        if (modalFirstBillAnchorMs) {
+          const doneMs =
+            parseDateValue(
+              l.completionApprovedAt || l.receivedBackDate || l.updatedAt || l.createdAt
+            )?.getTime() || 0;
+          if (Number.isFinite(doneMs) && doneMs > 0 && doneMs < modalFirstBillAnchorMs) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .map((l) => ({ ...l, _isDirectCompletedUnbilled: true, _ownerSettledAmount: 0 }));
+  }, [effectiveCollectionLots, modalOwnerId, primaryOwnerId, modalFirstBillAnchorMs]);
 
   const modalCandidateLots = useMemo(() => {
-    if (!selectedBillToView) return allWorkspaceBillableLots;
+    if (!selectedBillToView) {
+      return [...allWorkspaceBillableLots, ...directCompletedUnbilledForModal];
+    }
+    const inBillIds = new Set(
+      (selectedBillToView.lots || []).map((b) => String(b.lotId || b._id || b.id || '')).filter(Boolean)
+    );
     const billLotsFormatted = (selectedBillToView.lots || []).map((bLot) => {
       const found = effectiveCollectionLots.find(
         (l) => String(l.id || l._id) === String(bLot.lotId || bLot._id || bLot.id)
@@ -855,44 +1037,28 @@ export default function GhausiaCollection() {
         }
       );
     });
-    return [...billLotsFormatted, ...allWorkspaceBillableLots];
-  }, [selectedBillToView, allWorkspaceBillableLots, effectiveCollectionLots]);
+    const extraDirect = directCompletedUnbilledForModal.filter(
+      (l) => !inBillIds.has(String(l.id || l._id))
+    );
+    return [...billLotsFormatted, ...allWorkspaceBillableLots, ...extraDirect];
+  }, [
+    selectedBillToView,
+    allWorkspaceBillableLots,
+    directCompletedUnbilledForModal,
+    effectiveCollectionLots,
+  ]);
+
+  const activeBillOwnerName = useMemo(() => {
+    if (!viewAllWorkspaces && activeWorkspace?.name && activeWorkspace.name !== 'All workspaces') {
+      return activeWorkspace.name;
+    }
+    const matched = businessOwners?.find(
+      (o) => String(o.id || o._id) === String(activeBillOwnerId)
+    );
+    return matched?.name || 'Owner';
+  }, [viewAllWorkspaces, activeWorkspace, businessOwners, activeBillOwnerId]);
 
   const getOwnerBillableAmount = (lot) => getBusinessBillAmount(lot);
-
-  const getOwnerSettledAmount = useCallback(
-    (lot) => {
-      const rawLotNum = String(lot?.lotNumber || lot?.lotNo || '').trim();
-      if (!rawLotNum) return 0;
-      const normKey = normalizeLotNumberKey(rawLotNum);
-      const isReworkLot = Boolean(lot?.isRework);
-      const existingOwnerPayments = payments.filter((p) => {
-        if (!p.linkedLot) return false;
-        if (String(p.party || '').trim().toLowerCase() !== 'owner') return false;
-        const paymentLinkedKey = normalizeLotNumberKey(
-          String(p.linkedLot).replace(/\s*\(rework\)\s*/i, '')
-        );
-        if (paymentLinkedKey !== normKey) return false;
-        const paymentIsRework =
-          /rework/i.test(p.linkedLot || '') || /rework/i.test(p.note || '');
-        return paymentIsRework === isReworkLot;
-      });
-      const existingPaidToOwner = existingOwnerPayments
-        .filter((p) => p.type === 'Paid')
-        .reduce((s, p) => s + p.amount, 0);
-      return existingPaidToOwner;
-    },
-    [payments]
-  );
-
-  const getOwnerUnpaidBalance = useCallback(
-    (lot) => {
-      const expectedAmount = getBusinessBillAmount(lot);
-      const totalSettled = getOwnerSettledAmount(lot);
-      return Math.max(0, expectedAmount - totalSettled);
-    },
-    [getOwnerSettledAmount]
-  );
   const isCombinedDupatta = checkIsCombinedDupatta;
   const renderOwnerBillableAmount = (l) => {
     if (isCombinedDupatta(l)) {
@@ -917,16 +1083,74 @@ export default function GhausiaCollection() {
   };
   const billableTotal = billable.reduce((s, l) => s + getOwnerUnpaidBalance(l), 0);
 
+  const billableWorkspaceSummaries = useMemo(() => {
+    return (businessOwners || []).map((o) => {
+      const oid = String(o.id || o._id || '').trim();
+      const isPrimary = oid === primaryOwnerId;
+      const wsLots = billable.filter((l) =>
+        l.businessOwnerId ? String(l.businessOwnerId) === oid : isPrimary
+      );
+      const wsTotal = wsLots.reduce((s, l) => s + getOwnerUnpaidBalance(l), 0);
+
+      let wsBills = allWorkspaceBillsMap[oid]?.bills;
+      if (!wsBills && oid === activeBillOwnerId && ownerBills.length > 0) {
+        wsBills = ownerBills;
+      }
+      if (!wsBills) {
+        try {
+          const cached = sessionStorage.getItem(ownerBillsCacheKey(oid));
+          wsBills = cached ? JSON.parse(cached) : [];
+        } catch (_) {
+          wsBills = [];
+        }
+      }
+      const finalized = (wsBills || []).filter((b) => b.status !== 'draft');
+      const sortedFinalized = [...finalized].sort((a, b) => {
+        const bd = Number(b.bookNo || 1) - Number(a.bookNo || 1);
+        if (bd !== 0) return bd;
+        return Number(b.billNo || 0) - Number(a.billNo || 0);
+      });
+      return {
+        id: oid,
+        oid,
+        name: o.name || 'Owner',
+        lots: wsLots,
+        count: wsLots.length,
+        billableCount: wsLots.length,
+        total: wsTotal,
+        billableTotal: wsTotal,
+        billsCount: finalized.length,
+        latestBill: sortedFinalized[0] || null,
+      };
+    });
+  }, [businessOwners, primaryOwnerId, billable, getOwnerUnpaidBalance, allWorkspaceBillsMap, activeBillOwnerId, ownerBills]);
+
+  const billableSectionLots = useMemo(() => {
+    if (!viewAllWorkspaces || billableWorkspaceFilter === 'all') return billable;
+    const isTargetPrimary = String(billableWorkspaceFilter) === primaryOwnerId;
+    return billable.filter((l) =>
+      l.businessOwnerId
+        ? String(l.businessOwnerId) === String(billableWorkspaceFilter)
+        : isTargetPrimary
+    );
+  }, [billable, viewAllWorkspaces, billableWorkspaceFilter, primaryOwnerId]);
+
+  const billableSectionTotal = useMemo(
+    () => billableSectionLots.reduce((s, l) => s + getOwnerUnpaidBalance(l), 0),
+    [billableSectionLots, getOwnerUnpaidBalance]
+  );
+
   const billableFiltered = useMemo(() => {
     const q = debouncedBillableSearch.trim().toLowerCase();
-    if (!q) return billable;
-    return billable.filter((l) => {
+    if (!q) return billableSectionLots;
+    return billableSectionLots.filter((l) => {
       const lotNo = String(l.lotNumber || l.lotNo || '').toLowerCase();
       const design = String(l.designNo || '').toLowerCase();
       const party = String(l.partyName || '').toLowerCase();
-      return lotNo.includes(q) || design.includes(q) || party.includes(q);
+      const wsName = String(workspaceDisplayTitleForLot(l, businessOwners) || '').toLowerCase();
+      return lotNo.includes(q) || design.includes(q) || party.includes(q) || wsName.includes(q);
     });
-  }, [billable, debouncedBillableSearch]);
+  }, [billableSectionLots, debouncedBillableSearch, businessOwners]);
 
   const billablePageCount = Math.max(1, Math.ceil(billableFiltered.length / BILLABLE_PAGE_SIZE));
   const billableSafePage = Math.min(billablePage, billablePageCount);
@@ -937,7 +1161,7 @@ export default function GhausiaCollection() {
 
   useEffect(() => {
     setBillablePage(1);
-  }, [debouncedBillableSearch]);
+  }, [debouncedBillableSearch, billableWorkspaceFilter]);
 
   useEffect(() => {
     if (billablePage > billablePageCount) setBillablePage(billablePageCount);
@@ -969,30 +1193,19 @@ export default function GhausiaCollection() {
     return effectivePayments
       .filter((p) => {
         if (p.type !== 'Paid') return false;
-        // Exclude auto-generated lot-settlement Paid records (already counted in billableSettledTotal)
-        const noteStr = String(p.note || '').trim();
-        const isAutoOwnerBillPaid =
-          Boolean(p.ownerBillId) ||
-          (p.billedInBillNo && p.billedInBillNo !== 'none') ||
-          noteStr.includes('billed to owner') ||
-          /^(Billable lot settled|Defective lot settled|Lot completed|Rework lot settled|Rework lot completed)/i.test(
-            noteStr
-          );
-        if (isAutoOwnerBillPaid) return false;
-        const partyLower = String(p.party || '').trim().toLowerCase();
-        return (
-          partyLower === 'owner' ||
-          (bizNameLower && bizNameLower !== 'all workspaces' && partyLower === bizNameLower) ||
-          (viewAllWorkspaces && ownerNamesSet.has(partyLower))
-        );
+        if (isAutoOwnerLotSettlement(p)) return false;
+        return isOwnerPartyMatch(p, {
+          allowEmpty: false,
+          ownerName: bizNameLower,
+          ownerNamesSet: viewAllWorkspaces ? ownerNamesSet : null,
+        });
       })
       .reduce((s, p) => s + Number(p.amount || 0), 0);
   }, [effectivePayments, activeWorkspace, viewAllWorkspaces, businessOwners]);
 
   const isPrimaryWorkspace = useMemo(() => {
-    const firstId = String(businessOwners?.[0]?.id || businessOwners?.[0]?._id || '').trim();
-    return !activeBillOwnerId || !firstId || String(activeBillOwnerId) === firstId;
-  }, [activeBillOwnerId, businessOwners]);
+    return !activeBillOwnerId || !primaryOwnerId || String(activeBillOwnerId) === primaryOwnerId;
+  }, [activeBillOwnerId, primaryOwnerId]);
 
   const billableSettledTotal = useMemo(
     () =>
@@ -1013,42 +1226,6 @@ export default function GhausiaCollection() {
   const ownerReceivedNet = ownerIn - ownerPaidToOwner - billableSettledTotal;
   const ownerReceivedIsPending = ownerReceivedNet < 0;
 
-  const latestTallyBaqaya = useMemo(() => {
-    const tallyPayments = (effectivePayments || []).filter((p) => {
-      const pBiz = String(p.businessOwnerId || p.ownerWorkspaceId || '').trim();
-      const matchesBiz = !activeBillOwnerId
-        ? true
-        : pBiz
-          ? pBiz === String(activeBillOwnerId)
-          : isPrimaryWorkspace;
-      return p.type === 'Tally' && matchesBiz;
-    });
-    if (tallyPayments.length === 0) return null;
-
-    const sorted = [...tallyPayments].sort((a, b) => {
-      const timeA = new Date(a.date || a.createdAt || 0).getTime();
-      const timeB = new Date(b.date || b.createdAt || 0).getTime();
-      return timeB - timeA;
-    });
-
-    for (const t of sorted) {
-      const note = String(t.note || '').trim();
-      if (/^\[Checkpoint\]/i.test(note)) continue;
-      const m = note.match(/Baqaya:\s*Rs\s*(-?[0-9,]+)/i);
-      if (m) {
-        const parsed = Number(m[1].replace(/,/g, ''));
-        if (Number.isFinite(parsed)) return parsed;
-      }
-      if (t.ownerBillId && t.amount != null && Number.isFinite(Number(t.amount))) {
-        return Number(t.amount);
-      }
-      if (Number(t.amount || 0) !== 0 && Number.isFinite(Number(t.amount))) {
-        return Number(t.amount);
-      }
-    }
-    return null;
-  }, [effectivePayments, activeBillOwnerId, isPrimaryWorkspace]);
-
   const latestFinalizedBill = useMemo(() => {
     if (!ownerBills || ownerBills.length === 0) return null;
     const finalized = ownerBills.filter((b) => b.status !== 'draft');
@@ -1061,104 +1238,160 @@ export default function GhausiaCollection() {
     return sorted[0] || null;
   }, [ownerBills]);
 
-  // When an owner bill is finalized, the true receivable is anchored by the latest bill's Baqaya:
-  // Receivable = Latest Bill Baqaya + Unbilled Lots (including direct-completed unbilled lots after the bill) - Fresh Payments
+  // Receivable = Latest anchor (newer of Finalized Bill or Manual Tally) + Unbilled Lots - Unbilled Fresh Payments
   const ownerReceivableFromBills = useMemo(() => {
     if (viewAllWorkspaces && businessOwners && businessOwners.length > 1) {
-      return null;
+      let total = 0;
+      let anyAnchored = false;
+      for (const o of businessOwners) {
+        const oid = String(o.id || o._id || '').trim();
+        let wsEntry = allWorkspaceBillsMap[oid];
+        if (!wsEntry) {
+          try {
+            const cBills = sessionStorage.getItem(ownerBillsCacheKey(oid));
+            const cDefs = sessionStorage.getItem(ownerDefaultsCacheKey(oid));
+            wsEntry = {
+              bills: cBills ? JSON.parse(cBills) : [],
+              defaults: cDefs ? JSON.parse(cDefs) : null,
+            };
+          } catch (_) {
+            wsEntry = { bills: [], defaults: null };
+          }
+        }
+        const res = computeWorkspaceOwnerReceivable({
+          bizId: oid,
+          bizName: o.name,
+          isPrimary: oid === primaryOwnerId,
+          primaryOwnerId,
+          wsBills: wsEntry.bills,
+          wsDefaults: wsEntry.defaults,
+          lots: effectiveCollectionLots,
+          payments: effectivePayments,
+        });
+        if (res.hasAnchor) anyAnchored = true;
+        total += res.receivable;
+      }
+      return anyAnchored ? Math.round(total) : null;
     }
-    const baseBaqaya = latestFinalizedBill
-      ? Number(latestFinalizedBill.grandTotalBaqaya || 0)
-      : latestTallyBaqaya;
 
-    if (baseBaqaya == null) return null;
-    const unbilledLotsWork = allWorkspaceBillableLots.reduce(
-      (s, l) => s + getOwnerUnpaidBalance(l),
-      0
-    );
-
-    const latestBillAnchorMs = latestFinalizedBill
-      ? new Date(latestFinalizedBill.createdAt || latestFinalizedBill.date || 0).getTime()
-      : 0;
-    const directCompletedUnbilledWork = effectiveCollectionLots
-      .filter((l) => {
-        if (l.status !== 'completed') return false;
-        if (l.ownerBillId || l.billedInBillNo) return false;
-        if (
-          activeBillOwnerId &&
-          (l.businessOwnerId
-            ? String(l.businessOwnerId) !== String(activeBillOwnerId)
-            : !isPrimaryWorkspace)
-        ) {
-          return false;
-        }
-        if (!latestBillAnchorMs) return true;
-        const doneMs = new Date(
-          l.completionApprovedAt || l.receivedBackDate || l.updatedAt || l.createdAt || 0
-        ).getTime();
-        return Number.isFinite(doneMs) && doneMs > latestBillAnchorMs;
-      })
-      .reduce((s, l) => s + Number(getBusinessBillAmount(l) || 0), 0);
-
-    const settledPaymentIds = new Set(ownerBillsDefaults?.billedPaymentIds || []);
-    (ownerBills || []).forEach((b) => {
-      if (b.status === 'draft') return;
-      (b.paymentsReceived || []).forEach((p) => {
-        const pid = String(p.paymentId || p._id || p.id || '').trim();
-        if (pid) settledPaymentIds.add(pid);
-      });
+    const res = computeWorkspaceOwnerReceivable({
+      bizId: activeBillOwnerId,
+      bizName: activeWorkspace?.name || activeBillOwnerName,
+      isPrimary: isPrimaryWorkspace,
+      primaryOwnerId,
+      wsBills: ownerBills,
+      wsDefaults: ownerBillsDefaults,
+      lots: effectiveCollectionLots,
+      payments: effectivePayments,
     });
-
-    const freshReceived = ownerPaymentsForBill
-      .filter((p) => {
-        if (p.type !== 'Received') return false;
-        const pid = String(p._id || p.id || '');
-        if (settledPaymentIds.has(pid)) return false;
-        if (p.billedInBillNo && p.billedInBillNo !== 'none') return false;
-        if (p.isLegacySettled) return false;
-        if (latestBillAnchorMs) {
-          const payMs = new Date(p.createdAt || p.date || 0).getTime();
-          if (!Number.isFinite(payMs) || payMs <= latestBillAnchorMs) return false;
-        }
-        return true;
-      })
-      .reduce((s, p) => s + Number(p.amount || 0), 0);
-
-    const net = baseBaqaya + unbilledLotsWork + directCompletedUnbilledWork - freshReceived;
-    return Math.round(net);
+    return res.hasAnchor ? res.receivable : null;
   }, [
     viewAllWorkspaces,
     businessOwners,
-    latestFinalizedBill,
-    latestTallyBaqaya,
-    allWorkspaceBillableLots,
-    effectiveCollectionLots,
+    primaryOwnerId,
+    allWorkspaceBillsMap,
     activeBillOwnerId,
-    getOwnerUnpaidBalance,
+    activeWorkspace?.name,
+    activeBillOwnerName,
+    isPrimaryWorkspace,
     ownerBills,
     ownerBillsDefaults,
-    ownerPaymentsForBill,
-    isPrimaryWorkspace,
+    effectiveCollectionLots,
+    effectivePayments,
   ]);
 
-  const firstFinalizedBillAnchorMs = useMemo(() => {
-    const finalized = (ownerBills || []).filter((b) => b.status !== 'draft');
-    const times = finalized
-      .map((b) => new Date(b.createdAt || b.date || 0).getTime())
-      .filter((t) => Number.isFinite(t) && t > 0);
-    return times.length > 0 ? Math.min(...times) : null;
-  }, [ownerBills]);
+  const handleOpenSmartBillModal = useCallback(() => {
+    setReturnToBillsHistory(false);
+    setSelectedBillToView(null);
+    if (!viewAllWorkspaces || (businessOwners || []).length <= 1) {
+      setBillTargetOwnerId(activeBusinessOwnerId || primaryOwnerId || '');
+      setShowOwnerBillModal(true);
+      return;
+    }
+    if (billableWorkspaceFilter !== 'all') {
+      setBillTargetOwnerId(String(billableWorkspaceFilter));
+      setShowOwnerBillModal(true);
+      return;
+    }
+    const withLots = billableWorkspaceSummaries.filter((w) => w.count > 0);
+    if (withLots.length === 1) {
+      setBillTargetOwnerId(withLots[0].oid);
+      setShowOwnerBillModal(true);
+      return;
+    }
+    setWorkspaceChooserMode('create_bill');
+  }, [
+    viewAllWorkspaces,
+    businessOwners,
+    activeBusinessOwnerId,
+    primaryOwnerId,
+    billableWorkspaceFilter,
+    billableWorkspaceSummaries,
+  ]);
 
-  // Previous Balance before unbilled received payments (0 on a workspace's first bill unless a Tally exists)
-  const initialPreviousBalanceForBill = useMemo(() => {
-    if (latestFinalizedBill && latestFinalizedBill.grandTotalBaqaya != null) {
-      return Number(latestFinalizedBill.grandTotalBaqaya);
+  const handleOpenSmartBillHistory = useCallback(() => {
+    if (!viewAllWorkspaces || (businessOwners || []).length <= 1) {
+      setBillTargetOwnerId(activeBusinessOwnerId || primaryOwnerId || '');
+      setShowBillsHistoryModal(true);
+      return;
     }
-    if (latestTallyBaqaya != null) {
-      return latestTallyBaqaya;
+    if (billableWorkspaceFilter !== 'all') {
+      setBillTargetOwnerId(String(billableWorkspaceFilter));
+      setShowBillsHistoryModal(true);
+      return;
     }
-    return 0;
-  }, [latestFinalizedBill, latestTallyBaqaya]);
+    const withBills = billableWorkspaceSummaries.filter((w) => w.billsCount > 0);
+    if (withBills.length === 1) {
+      setBillTargetOwnerId(withBills[0].oid);
+      setShowBillsHistoryModal(true);
+      return;
+    }
+    setWorkspaceChooserMode('history');
+  }, [
+    viewAllWorkspaces,
+    businessOwners,
+    activeBusinessOwnerId,
+    primaryOwnerId,
+    billableWorkspaceFilter,
+    billableWorkspaceSummaries,
+  ]);
+
+  const activeBillBtnLabel = useMemo(() => {
+    if (!viewAllWorkspaces || (businessOwners || []).length <= 1) return '';
+    if (billableWorkspaceFilter !== 'all') {
+      const chosen = billableWorkspaceSummaries.find(
+        (w) => String(w.oid) === String(billableWorkspaceFilter)
+      );
+      if (chosen) {
+        return chosen.count > 0 ? `Bill ${chosen.name} (${chosen.count})` : `Bill ${chosen.name}`;
+      }
+    }
+    const withLots = billableWorkspaceSummaries.filter((w) => w.count > 0);
+    if (withLots.length === 1) {
+      return `Bill ${withLots[0].name} (${withLots[0].count})`;
+    }
+    return '';
+  }, [viewAllWorkspaces, businessOwners, billableWorkspaceFilter, billableWorkspaceSummaries]);
+
+  const activeHistoryBtnLabel = useMemo(() => {
+    if (!viewAllWorkspaces || (businessOwners || []).length <= 1) return '';
+    if (billableWorkspaceFilter !== 'all') {
+      const chosen = billableWorkspaceSummaries.find(
+        (w) => String(w.oid) === String(billableWorkspaceFilter)
+      );
+      if (chosen) return `${chosen.name} History`;
+    }
+    return '';
+  }, [viewAllWorkspaces, businessOwners, billableWorkspaceFilter, billableWorkspaceSummaries]);
+
+  const workspaceOptionsList = useMemo(
+    () =>
+      (businessOwners || []).map((o) => ({
+        id: String(o.id || o._id || '').trim(),
+        name: o.name || 'Owner',
+      })),
+    [businessOwners]
+  );
 
   const statsRefreshing = lotSaving || paymentSaving || deleteLoading || inlineSummaryBusy;
 
@@ -1279,12 +1512,16 @@ export default function GhausiaCollection() {
             continue;
           }
           try {
+            const bulkStatus = basePayload.partyId ? (basePayload.status || 'pending') : 'pending';
             const createdBulkResult = await addLot(
               {
                 ...basePayload,
                 lotNumber,
                 lotNo: lotNumber,
-                status: 'pending',
+                status: bulkStatus,
+                ...(bulkStatus === 'dispatched' && !basePayload.dispatchDate
+                  ? { dispatchDate: basePayload.allotDate || toLocalYmd() }
+                  : {}),
               },
               { businessOwnerId: targetBiz }
             );
@@ -1710,7 +1947,6 @@ export default function GhausiaCollection() {
       <div
         className="ghausia-collection-page-hero"
         style={{
-          marginBottom: 24,
           background: 'var(--card-bg, #ffffff)',
           border: '1px solid var(--border)',
           borderRadius: 16,
@@ -1719,86 +1955,35 @@ export default function GhausiaCollection() {
         }}
       >
         <div className="ghausia-hero-top">
-          <div style={{ flex: '1 1 260px', minWidth: 0 }}>
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                fontSize: 11,
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.08em',
-                color: 'var(--primary)',
-                marginBottom: 8,
-              }}
-            >
+          <div className="ghausia-hero-heading" style={{ minWidth: 0 }}>
+            <div className="ghausia-hero-eyebrow">
               <span
                 aria-hidden
+                className="ghausia-hero-dot"
                 style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: '50%',
                   background: 'linear-gradient(135deg, var(--primary-light), var(--primary))',
                   boxShadow: '0 0 0 3px var(--primary-bg)',
                 }}
               />
               Workspace
             </div>
-            <h1
-              className="page-title"
-              style={{
-                fontSize: 'clamp(22px, 3vw, 30px)',
-                fontWeight: 800,
-                letterSpacing: '-0.04em',
-                lineHeight: 1.15,
-                margin: 0,
-                color: 'var(--text-primary)',
-                wordBreak: 'break-word',
-              }}
-            >
+            <h1 className="page-title ghausia-hero-title">
               {activeWorkspace?.name || 'Select a workspace'}
             </h1>
-            <p
-              style={{
-                fontSize: 14,
-                color: 'var(--text-secondary)',
-                marginTop: 10,
-                lineHeight: 1.5,
-                maxWidth: 560,
-              }}
-            >
+            <p className="ghausia-hero-desc">
               {viewAllWorkspaces
                 ? 'Showing lots across every workspace. Pick a single workspace here to anchor new payments and the add-lot flow, or use "Business collection" in the lot form when adding in this view.'
                 : 'Manage design lots, statuses, and owner billing for this business. Use the dropdown below to switch workspace or view all workspaces.'}
             </p>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <div className="ghausia-hero-actions">
             <button
               type="button"
+              className={`ghausia-summary-toggle-btn${showSummaryCards ? '' : ' is-hidden'}`}
               onClick={() => {
                 const next = !showSummaryCards;
                 setShowSummaryCards(next);
                 localStorage.setItem('hideLedgerSummary', !next ? 'true' : 'false');
-              }}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-                fontSize: 12,
-                fontWeight: 600,
-                color: showSummaryCards ? 'var(--text-secondary, #475569)' : 'var(--primary, #1e40af)',
-                border: '1px solid var(--border)',
-                background: showSummaryCards ? 'var(--card-bg, #ffffff)' : 'var(--primary-bg, #eff6ff)',
-                borderRadius: 20,
-                padding: '5px 14px',
-                minWidth: 126,
-                cursor: 'pointer',
-                boxShadow: '0 1px 2px rgba(0,0,0,0.04)',
-                transition: 'all 0.15s ease',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
               }}
               title={showSummaryCards ? 'Hide summary stat cards for privacy' : 'Show summary stat cards'}
             >
@@ -1808,7 +1993,8 @@ export default function GhausiaCollection() {
                     <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
                     <line x1="1" y1="1" x2="23" y2="23" />
                   </svg>
-                  <span>Hide Summary</span>
+                  <span className="ghausia-desktop-inline">Hide Summary</span>
+                  <span className="ghausia-mobile-inline">Hide</span>
                 </>
               ) : (
                 <>
@@ -1816,27 +2002,19 @@ export default function GhausiaCollection() {
                     <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                     <circle cx="12" cy="12" r="3" />
                   </svg>
-                  <span>Show Summary</span>
+                  <span className="ghausia-desktop-inline">Show Summary</span>
+                  <span className="ghausia-mobile-inline">Show</span>
                 </>
               )}
             </button>
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-primary ghausia-add-lot-btn"
               onClick={openAdd}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '12px 18px',
-                fontWeight: 700,
-                borderRadius: 12,
-                boxShadow: '0 2px 8px rgba(30, 64, 175, 0.25)',
-              }}
             >
               <svg
-                width="18"
-                height="18"
+                width="16"
+                height="16"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -1845,30 +2023,14 @@ export default function GhausiaCollection() {
                 <line x1="12" y1="5" x2="12" y2="19" />
                 <line x1="5" y1="12" x2="19" y2="12" />
               </svg>
-              Add lot
+              <span>Add lot</span>
             </button>
           </div>
         </div>
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: 12,
-            padding: '14px 24px 18px',
-            borderTop: '1px solid var(--border)',
-            background: 'var(--card-bg)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', width: '100%' }}>
-            <span
-              style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)', flexShrink: 0, minWidth: '70px' }}
-            >
-              Workspace:
-            </span>
-            <div style={{ flex: '1 1 300px' }}>
-              <BusinessOwnerSwitcher compact />
-            </div>
+        <div className="ghausia-hero-ws-bar">
+          <span className="ghausia-hero-ws-label">Workspace:</span>
+          <div className="ghausia-hero-ws-control">
+            <BusinessOwnerSwitcher compact />
           </div>
         </div>
       </div>
@@ -1887,17 +2049,20 @@ export default function GhausiaCollection() {
         ownerReceivableFromBills={ownerReceivableFromBills}
         latestFinalizedBill={latestFinalizedBill}
         statsRefreshing={statsRefreshing}
-        onOpenBillModal={() => {
-          setReturnToBillsHistory(false);
-          setSelectedBillToView(null);
-          setShowOwnerBillModal(true);
-        }}
+        onOpenBillModal={handleOpenSmartBillModal}
       />
 
       {/* Billable Section */}
       <BillableSection
-        billable={billable}
-        billableTotal={billableTotal}
+        billable={billableSectionLots}
+        billableTotal={billableSectionTotal}
+        viewAllWorkspaces={viewAllWorkspaces}
+        businessOwners={businessOwners}
+        billableWorkspaceSummaries={billableWorkspaceSummaries}
+        billableWorkspaceFilter={billableWorkspaceFilter}
+        setBillableWorkspaceFilter={setBillableWorkspaceFilter}
+        activeBillBtnLabel={activeBillBtnLabel}
+        activeHistoryBtnLabel={activeHistoryBtnLabel}
         billableCollapsed={billableCollapsed}
         setBillableCollapsed={setBillableCollapsed}
         billableSearch={billableSearch}
@@ -1919,14 +2084,8 @@ export default function GhausiaCollection() {
         getOwnerSettledAmount={getOwnerSettledAmount}
         renderOwnerUnpaidBalance={renderOwnerUnpaidBalance}
         partyEdits={partyEdits}
-        onOpenBillModal={() => {
-          setReturnToBillsHistory(false);
-          setSelectedBillToView(null);
-          setShowOwnerBillModal(true);
-        }}
-        onOpenBillHistory={() => {
-          setShowBillsHistoryModal(true);
-        }}
+        onOpenBillModal={handleOpenSmartBillModal}
+        onOpenBillHistory={handleOpenSmartBillHistory}
       />
 
       {/* Active Billable Filter Banner */}
@@ -2249,6 +2408,10 @@ export default function GhausiaCollection() {
           editing && editing.suitComponent !== 'dupatta' && editing.linkedLotId
             ? effectiveCollectionLots.find((l) => String(l.id || l._id) === String(editing.linkedLotId)) || null
             : null;
+        const editingLinkedMain =
+          editing && editing.suitComponent === 'dupatta' && editing.linkedLotId
+            ? effectiveCollectionLots.find((l) => String(l.id || l._id) === String(editing.linkedLotId)) || null
+            : null;
         const editingLinkedDupattaId =
           editingLinkedDupatta?.id || editingLinkedDupatta?._id || editing?.linkedLotId;
         return (
@@ -2269,6 +2432,16 @@ export default function GhausiaCollection() {
                 editingLinkedDupattaId ? partyEdits[String(editingLinkedDupattaId)] || null : null
               }
               linkedDupattaStatus={editingLinkedDupatta?.status || ''}
+              linkedDupattaBilledBillNo={
+                editingLinkedDupatta?.ownerBillId || editingLinkedDupatta?.billedInBillNo
+                  ? editingLinkedDupatta?.billedInBillNo || true
+                  : null
+              }
+              linkedMainBilledBillNo={
+                editingLinkedMain?.ownerBillId || editingLinkedMain?.billedInBillNo
+                  ? editingLinkedMain?.billedInBillNo || true
+                  : null
+              }
               onSave={handleSave}
               onClose={() => {
                 if (!lotSaving) {
@@ -2331,16 +2504,51 @@ export default function GhausiaCollection() {
         />
       )}
 
+      {/* Workspace Chooser Modal for All-Workspaces Billing */}
+      {workspaceChooserMode && (
+        <WorkspaceChooserModal
+          mode={workspaceChooserMode}
+          title={
+            workspaceChooserMode === 'history'
+              ? 'Kis Workspace ki Bill History Dekhni Hai?'
+              : 'Kis Workspace / Owner ka Bill Banana Hai?'
+          }
+          subtitle="All workspaces active hai — har business workspace ki apni alag Bill Book, serial #, aur Sabqa Baqaya chain hoti hai."
+          workspaces={billableWorkspaceSummaries}
+          onClose={() => setWorkspaceChooserMode(null)}
+          onSelect={(ws) => {
+            const chosenId = ws.oid || ws.id;
+            const modeSelected = workspaceChooserMode;
+            setWorkspaceChooserMode(null);
+            setBillTargetOwnerId(chosenId);
+            if (modeSelected === 'history') {
+              setShowBillsHistoryModal(true);
+            } else {
+              setReturnToBillsHistory(false);
+              setSelectedBillToView(null);
+              setShowOwnerBillModal(true);
+            }
+          }}
+        />
+      )}
+
       {/* Owner Bill / Parchi Modal */}
       {showOwnerBillModal && (
         <OwnerBillModal
-          ownerId={activeBillOwnerId}
-          ownerName={activeBillOwnerName}
+          key={`owner-bill-${modalOwnerId}-${selectedBillToView?.id || selectedBillToView?._id || 'new'}`}
+          ownerId={modalOwnerId}
+          ownerName={modalOwnerName}
           candidateLots={modalCandidateLots}
           candidatePayments={ownerPaymentsForBill}
           existingBill={selectedBillToView}
-          initialPreviousBalance={initialPreviousBalanceForBill}
-          initialFirstBillAnchorMs={firstFinalizedBillAnchorMs}
+          initialPreviousBalance={modalInitialPreviousBalance}
+          initialFirstBillAnchorMs={modalFirstBillAnchorMs}
+          workspaceOptions={viewAllWorkspaces ? workspaceOptionsList : []}
+          onSwitchWorkspace={
+            viewAllWorkspaces && workspaceOptionsList.length > 1
+              ? (nextOwnerId) => setBillTargetOwnerId(String(nextOwnerId || ''))
+              : null
+          }
           onRefreshPayments={() => void refreshData()}
           onClose={() => {
             setShowOwnerBillModal(false);
@@ -2351,17 +2559,19 @@ export default function GhausiaCollection() {
             }
           }}
           onSaved={(savedBill) => {
+            const savedBizId = String(savedBill?.businessOwnerId || modalOwnerId || '');
             const billedLots = savedBill?.lots || [];
             if (selectedBillToView) {
               revertLotsBilledLocally(
                 selectedBillToView.id || selectedBillToView._id,
                 selectedBillToView.billNo,
                 selectedBillToView.bookNo,
-                activeBillOwnerId
+                savedBizId,
+                selectedBillToView.lots
               );
             }
             if (savedBill?.status !== 'draft') {
-              markLotsBilledLocally(billedLots, savedBill);
+              markLotsBilledLocally(billedLots, { ...savedBill, businessOwnerId: savedBizId });
             }
             setOptimisticCompletions((prev) => {
               const next = { ...prev };
@@ -2395,10 +2605,18 @@ export default function GhausiaCollection() {
       {/* Owner Past Bills History Modal */}
       {showBillsHistoryModal && (
         <OwnerBillsListModal
-          ownerId={activeBillOwnerId}
-          ownerName={activeBillOwnerName}
+          ownerId={modalOwnerId}
+          ownerName={modalOwnerName}
+          workspaceOptions={viewAllWorkspaces ? workspaceOptionsList : []}
+          onSwitchOwner={
+            viewAllWorkspaces && workspaceOptionsList.length > 1
+              ? (nextOwnerId) => setBillTargetOwnerId(String(nextOwnerId || ''))
+              : null
+          }
           onClose={() => setShowBillsHistoryModal(false)}
           onSelectBill={(b) => {
+            const billOwner = String(b?.businessOwnerId?._id ?? b?.businessOwnerId ?? modalOwnerId);
+            if (billOwner) setBillTargetOwnerId(billOwner);
             setReturnToBillsHistory(true);
             setSelectedBillToView(b);
             setShowOwnerBillModal(true);
@@ -2409,8 +2627,11 @@ export default function GhausiaCollection() {
             setSelectedBillToView(null);
             setShowOwnerBillModal(true);
           }}
-          onBillDeleted={(b) => {
-            revertLotsBilledLocally(b?.id || b?._id, b?.billNo, b?.bookNo, activeBillOwnerId);
+          onBillDeleted={(b, deletedOwnerId) => {
+            const ownerForRevert = String(
+              deletedOwnerId || b?.businessOwnerId?._id || b?.businessOwnerId || modalOwnerId || ''
+            );
+            revertLotsBilledLocally(b?.id || b?._id, b?.billNo, b?.bookNo, ownerForRevert, b?.lots);
             setOptimisticCompletions((prev) => {
               const next = { ...prev };
               (b?.lots || []).forEach((bl) => {

@@ -20,6 +20,28 @@ export default function UpgradeAccount() {
   const [pendingMsg, setPendingMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  if (pendingMsg) {
+    return (
+      <AuthCard
+        brandLogoSrc={brandLogoSrc}
+        brandKicker="Upgrade requested"
+        title="Approval pending"
+        subtitle="Your Personal Khata data stays safe while your upgraded role awaits approval."
+        sideTitle="Almost there."
+        sideText="Once your organization admin or platform super administrator approves this upgrade, sign in with your email and password."
+      >
+        <div className="alert alert-success">{pendingMsg}</div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ width: '100%', justifyContent: 'center', marginTop: 12 }}
+          onClick={() => navigate('/login', { replace: true })}
+        >
+          Go to sign in
+        </button>
+      </AuthCard>
+    );
+  }
   if (!isAuthenticated) {
     return <Navigate to="/personal-khata/account" replace />;
   }
@@ -56,6 +78,8 @@ export default function UpgradeAccount() {
         navigate('/', { replace: true });
         return;
       }
+      // Clear the stale pre-upgrade approved JWT/session immediately while showing pending notice
+      logout();
       setPendingMsg(res?.message || 'Upgrade requested. You can sign in once it is approved.');
     } catch (err) {
       setError(formatApiError(err, 'Unable to upgrade account'));
@@ -81,23 +105,7 @@ export default function UpgradeAccount() {
         </>
       }
     >
-      {pendingMsg ? (
-        <div>
-          <div className="alert alert-success">{pendingMsg}</div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            style={{ width: '100%', justifyContent: 'center', marginTop: 12 }}
-            onClick={() => {
-              logout();
-              navigate('/login', { replace: true });
-            }}
-          >
-            Sign out
-          </button>
-        </div>
-      ) : (
-        <form className="auth-form" onSubmit={handleSubmit}>
+      <form className="auth-form" onSubmit={handleSubmit}>
           {error && <div className="alert alert-warning">{error}</div>}
 
           <fieldset className="auth-label" style={{ border: 'none', padding: 0, margin: 0 }}>
@@ -202,7 +210,6 @@ export default function UpgradeAccount() {
             {isSubmitting ? 'Submitting…' : 'Upgrade account'}
           </button>
         </form>
-      )}
     </AuthCard>
   );
 }

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import usePushNotifications from '../hooks/usePushNotifications';
+import Loader from './Loader';
 
 export default function PartyPushNotificationBanner() {
   const { isParty, user, isAuthenticated } = useAuth();
@@ -261,7 +262,7 @@ export default function PartyPushNotificationBanner() {
           style={{
             fontSize: 11.5,
             color: 'var(--text-secondary)',
-            background: 'rgba(255, 255, 255, 0.4)',
+            background: 'var(--primary-bg, rgba(255, 255, 255, 0.4))',
             padding: '4px 10px',
             borderRadius: 6,
             margin: '8px 0 4px',
@@ -307,7 +308,7 @@ export default function PartyPushNotificationBanner() {
         >
           {loading ? (
             <>
-              <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+              <Loader />
               <span>Active Ho Raha Hai...</span>
             </>
           ) : (

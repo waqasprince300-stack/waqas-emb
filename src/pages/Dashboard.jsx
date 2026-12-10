@@ -1,17 +1,6 @@
-import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip as RechartsTooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-} from 'recharts';
+import { normalizedBusinessOwnerId, workspaceDisplayTitleForLot, workspaceLabelEmbeddedInLot } from '../utils/businessWorkspace';
 
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
@@ -28,12 +17,13 @@ import {
   getPartyLedgerLotDate,
   formatDisplayDate,
 } from '../utils/dateFilters';
-import { workspaceDisplayTitleForLot } from '../utils/businessWorkspace';
 import {
   adminPaymentPartyLabel,
   adminPaymentTypeLabel,
   isOwnerBillSettlement,
+  isOwnerPartyMatch,
 } from '../utils/paymentDisplay';
+import { ownerSettledAmountForLot } from '../utils/lotKeyHelpers';
 import { partyFacingLotStatusLabel, lotStatusBadgeKey } from '../utils/partyFacingLabels';
 import { getAdminLedgerOrBusinessBill, getBusinessBillAmount } from '../utils/partyBillPrivacy';
 import { normalizeFabric } from '../utils/ghausiaHelpers';
@@ -99,16 +89,12 @@ const SafeLoaderDashboard = LoaderDashboard || (({ height = 24, width = 24 }) =>
 const SafeDateRangeSelect = DateRangeSelect || (() => null);
 const SafeStatusBadge = StatusBadge || (({ status, label }) => <span className="badge">{label || status}</span>);
 const SafeModal = Modal || (({ children }) => <div>{children}</div>);
-const SafeResponsiveContainer = ResponsiveContainer || (({ children }) => <div style={{ width: '100%', height: '100%' }}>{children}</div>);
-const SafePieChart = PieChart || (({ children }) => <div>{children}</div>);
-const SafePie = Pie || (() => null);
-const SafeCell = Cell || (() => null);
-const SafeTooltip = RechartsTooltip || (() => null);
-const SafeLineChart = LineChart || (({ children }) => <div>{children}</div>);
-const SafeCartesianGrid = CartesianGrid || (() => null);
-const SafeXAxis = XAxis || (() => null);
-const SafeYAxis = YAxis || (() => null);
-const SafeLine = Line || (() => null);
+const LazyFabricPieChart = lazy(() =>
+  import('../components/dashboard/DashboardCharts').then((m) => ({ default: m.FabricPieChart }))
+);
+const LazyRevenueLineChart = lazy(() =>
+  import('../components/dashboard/DashboardCharts').then((m) => ({ default: m.RevenueLineChart }))
+);
 
 export default function Dashboard() {
   const {
@@ -348,11 +334,12 @@ export default function Dashboard() {
       }
     });
     if (stuckLots.length > 0) {
+      const viewAllParam = (businessOwners || []).length > 1 ? 'viewAll=1&' : '';
       alertList.push({
         type: 'warning',
         title: stuckLots.length + ' lots stuck in dispatch',
         desc: 'Lots: ' + stuckLots.slice(0, 5).join(', ') + (stuckLots.length > 5 ? '...' : '') + '. Click to view.',
-        link: `/ghausia?status=dispatched&stuckLotIds=${stuckLotsIds.join(',')}`
+        link: `/ghausia?${viewAllParam}status=dispatched&stuckLotIds=${stuckLotsIds.join(',')}`
       });
     }
 
@@ -368,7 +355,7 @@ export default function Dashboard() {
       });
     }
     return alertList;
-  }, [scopedLots, isParty, alertDaysThreshold]);
+  }, [scopedLots, isParty, alertDaysThreshold, businessOwners]);
 
   // Revenue Trends (Line Chart Data)
   const revenueTrendData = useMemo(() => {
@@ -409,15 +396,19 @@ export default function Dashboard() {
 
 
 
+  const firstOwnerId = String(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '');
+
   // Optimized single-pass calculation for lots statuses and values
   const lotStats = useMemo(() => {
     return scopedLots.reduce((acc, l) => {
       acc.byStatus[l.status] = (acc.byStatus[l.status] || 0) + 1;
       const bill = (Number(getBusinessBillAmount(l)) || 0);
       acc.totalLotValue += bill;
-      if (l.status === 'received back') {
+      if (String(l.status || '').toLowerCase() === 'received back' && !l.ownerBillId && !l.billedInBillNo) {
+        const settled = ownerSettledAmountForLot(l, paymentsPool, firstOwnerId);
+        const unpaidRemaining = Math.max(0, bill - settled);
         acc.billable.push(l);
-        acc.billableTotal += bill;
+        acc.billableTotal += unpaidRemaining;
       }
       if (l.status === 'completed') {
         acc.completedTotal += bill;
@@ -430,7 +421,7 @@ export default function Dashboard() {
       completedTotal: 0,
       totalLotValue: 0
     });
-  }, [scopedLots, reportingPartyEdits]);
+  }, [scopedLots, paymentsPool, firstOwnerId]);
 
 
   const partyStats = useMemo(() => parties
@@ -553,6 +544,62 @@ export default function Dashboard() {
     return filteredRecentLots.slice(startIndex, startIndex + recentLotsPageSize);
   }, [filteredRecentLots, safeRecentPage, recentLotsPageSize]);
 
+  const showPartyWorkspaceForLot = useCallback(
+    (lot) => {
+      if (!isParty) return true;
+      if (!currentPartyObj) {
+        return Boolean(workspaceLabelEmbeddedInLot(lot));
+      }
+      const lotWid = normalizedBusinessOwnerId(lot?.businessOwnerId);
+      const ov = (currentPartyObj.workspaceOverrides || []).find(
+        (o) => normalizedBusinessOwnerId(o?.businessOwnerId) === lotWid
+      );
+      if (ov) {
+        if (ov.showWorkspace && ov.alias && ov.alias.trim()) return true;
+        if (ov.showWorkspace === false) {
+          return Boolean(currentPartyObj.workspaceAlias && currentPartyObj.workspaceAlias.trim());
+        }
+      }
+      if (currentPartyObj.showWorkspace === false) {
+        return Boolean(currentPartyObj.workspaceAlias && currentPartyObj.workspaceAlias.trim());
+      }
+      return true;
+    },
+    [isParty, currentPartyObj]
+  );
+
+  const showPartyBusinessCol = useMemo(() => {
+    if (!isParty) return true;
+    if (!currentPartyObj) return false;
+    return Boolean(
+      currentPartyObj.showWorkspace !== false ||
+        (currentPartyObj.workspaceAlias && currentPartyObj.workspaceAlias.trim()) ||
+        (currentPartyObj.workspaceOverrides || []).some(
+          (o) => o.showWorkspace && o.alias && o.alias.trim()
+        )
+    );
+  }, [isParty, currentPartyObj]);
+
+  const piecesByPartyId = useMemo(() => {
+    const map = new Map();
+    for (const l of scopedLots) {
+      const pid = String(l.partyId ?? '').trim();
+      if (!pid) continue;
+      map.set(pid, (map.get(pid) || 0) + (Number(l.pieces || l.quantity) || 0));
+    }
+    return map;
+  }, [scopedLots]);
+
+  const ownerNamesSet = useMemo(
+    () =>
+      new Set(
+        (businessOwners || [])
+          .map((o) => String(o?.name || '').trim().toLowerCase())
+          .filter(Boolean)
+      ),
+    [businessOwners]
+  );
+
   if (initialDataLoading) {
     return (
       <div
@@ -617,10 +664,10 @@ export default function Dashboard() {
   const { billable, billableTotal, completedTotal, totalLotValue } = lotStats;
 
   const ownerIn = nonTallyScopedPayments
-    .filter((p) => p.type === 'Received' && String(p.party || '').toLowerCase().trim() === 'owner')
+    .filter((p) => p.type === 'Received' && isOwnerPartyMatch(p, { allowEmpty: true, ownerNamesSet }))
     .reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const receivedFromNonOwnerParties = nonTallyScopedPayments
-    .filter((p) => p.type === 'Received' && String(p.party || '').toLowerCase().trim() !== 'owner')
+    .filter((p) => p.type === 'Received' && !isOwnerPartyMatch(p, { allowEmpty: true, ownerNamesSet }))
     .reduce((s, p) => s + (Number(p.amount) || 0), 0);
   /** Net workspace cash matching Payments summary: (owner + party cash received) − paid out to parties. */
   const netOwnerVsParties = ownerIn + receivedFromNonOwnerParties - paidToNonOwnerParties;
@@ -906,13 +953,13 @@ export default function Dashboard() {
             </div>
           </section>
 
-          <section className="dash-desktop-only" style={{ marginBottom: 28 }}>
+          <section className={hideAmounts ? 'dash-pipeline-mobile-hidden' : ''} style={{ marginBottom: 28 }}>
             <div className="section-title">Parties & Finances</div>
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-                gap: 16,
+                gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))',
+                gap: 14,
               }}
             >
               <div className="stat-card-modern" style={{ '--card-accent': activePartyStat.color }}>
@@ -1042,36 +1089,16 @@ export default function Dashboard() {
                   {fabricStats.length > 0 ? (
                     <>
                       <div style={{ height: 180 }}>
-                        <SafeResponsiveContainer width="100%" height="100%">
-                          <SafePieChart>
-                            <SafePie
-                              data={fabricStats}
-                              cx="50%"
-                              cy="50%"
-                              innerRadius={60}
-                              outerRadius={80}
-                              paddingAngle={5}
-                              dataKey="count"
-                              stroke="none"
-                              animationBegin={200}
-                              animationDuration={800}
-                            >
-                              {fabricStats.map((entry, index) => (
-                                <SafeCell 
-                                  key={'cell-' + index} 
-                                  fill={COLORS[index % COLORS.length]} 
-                                  style={{ cursor: 'pointer', outline: 'none' }}
-                                  onClick={() => setSelectedFabric(entry)}
-                                />
-                              ))}
-                            </SafePie>
-                            <SafeTooltip
-                              formatter={(value, name, props) => [value + ' Lots (' + (hideAmounts ? '****' : '₨' + props.payload.revenue.toLocaleString()) + ')', name]}
-                              contentStyle={{ borderRadius: 8, border: '1px solid var(--border)', background: 'var(--card-bg)', color: 'var(--text-primary)', boxShadow: 'var(--shadow-md)' }}
-                              itemStyle={{ color: 'var(--text-primary)' }}
+                        {!isMobileScreen && (
+                          <Suspense fallback={<div style={{ height: '100%' }} />}>
+                            <LazyFabricPieChart
+                              fabricStats={fabricStats}
+                              colors={COLORS}
+                              hideAmounts={hideAmounts}
+                              onSelectFabric={setSelectedFabric}
                             />
-                          </SafePieChart>
-                        </SafeResponsiveContainer>
+                          </Suspense>
+                        )}
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 12px', justifyContent: 'center', marginTop: 16 }}>
                         {fabricStats.map((f, idx) => (
@@ -1101,39 +1128,19 @@ export default function Dashboard() {
           </section>
 
           {!isParty && (
-            <div className="dash-grid-2 dash-desktop-only" style={{ marginBottom: 28 }}>
+            <div className="dash-grid-2" style={{ marginBottom: 28 }}>
               {/* Revenue Trends Chart */}
-              <div className="card" style={{ boxShadow: '0 4px 15px rgba(0,0,0,0.02)', border: '1px solid rgba(226,232,240,0.8)', borderRadius: 16 }}>
+              <div className="card dash-desktop-only" style={{ boxShadow: '0 4px 15px rgba(0,0,0,0.02)', border: '1px solid rgba(226,232,240,0.8)', borderRadius: 16 }}>
                 <div className="card-header" style={{ borderBottom: '1px solid var(--primary-bg, #f1f5f9)', padding: '20px 24px' }}>
                   <span className="card-title" style={{ fontSize: 16, fontWeight: 700 }}>Revenue Trends (6 Months)</span>
                 </div>
                 <div className="card-body" style={{ padding: '24px', height: 350 }}>
                   {revenueTrendData.some(d => d.revenue > 0) ? (
-                    <SafeResponsiveContainer width="100%" height="100%">
-                      <SafeLineChart data={revenueTrendData} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
-                        <SafeCartesianGrid strokeDasharray="3 3" vertical={false} stroke='var(--border, #e2e8f0)' />
-                        <SafeXAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: 'var(--text-muted, #64748b)', fontSize: 12 }} dy={10} />
-                        <SafeYAxis
-                          width={52}
-                          axisLine={false}
-                          tickLine={false}
-                          tick={{ fill: 'var(--text-muted, #64748b)', fontSize: 12 }}
-                          tickFormatter={(value) => {
-                            if (hideAmounts) return '***';
-                            if (value >= 1000000) return (value / 1000000).toFixed(value % 1000000 === 0 ? 0 : 1) + 'M';
-                            if (value >= 1000) return (value / 1000).toFixed(0) + 'k';
-                            return value;
-                          }}
-                        />
-                        <SafeTooltip
-                          contentStyle={{ borderRadius: 8, border: '1px solid var(--border)', background: 'var(--card-bg)', color: 'var(--text-primary)', boxShadow: 'var(--shadow-md)' }}
-                          itemStyle={{ color: 'var(--text-primary)' }}
-                          formatter={(value) => [hideAmounts ? '****' : ('₨ ' + value.toLocaleString()), 'Revenue']}
-                          labelStyle={{ color: 'var(--text-primary, #0f172a)', fontWeight: 600, marginBottom: 4 }}
-                        />
-                        <SafeLine type="monotone" dataKey="revenue" stroke='var(--primary-light, #3b82f6)' strokeWidth={4} dot={{ r: 4, fill: 'var(--primary-light, #3b82f6)', strokeWidth: 2, stroke: 'var(--card-bg, #fff)' }} activeDot={{ r: 6 }} />
-                      </SafeLineChart>
-                    </SafeResponsiveContainer>
+                    !isMobileScreen ? (
+                      <Suspense fallback={<div style={{ height: '100%' }} />}>
+                        <LazyRevenueLineChart revenueTrendData={revenueTrendData} hideAmounts={hideAmounts} />
+                      </Suspense>
+                    ) : null
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--text-muted, #64748b)' }}>
                       <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke='var(--border, #cbd5e1)' strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ marginBottom: 16 }}>
@@ -1262,8 +1269,8 @@ export default function Dashboard() {
               </div>
             </div>
 
-            {/* Billable Lots (Desktop Only) */}
-            <div className="card dash-desktop-only">
+            {/* Billable Lots */}
+            <div className="card">
               <div className="card-header">
                 <span className="card-title">Billable to Owner</span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, whiteSpace: 'nowrap', minHeight: 22 }}>
@@ -1444,9 +1451,8 @@ export default function Dashboard() {
                       : s.rejectionRate > 10
                         ? 'Average'
                         : 'Good';
-                  // Calculate total pieces for this party from scopedLots
-                  const partyLots = scopedLots.filter(l => String(l.partyId ?? '') === String(p.partyId ?? ''));
-                  const totalPieces = partyLots.reduce((sum, l) => sum + (Number(l.pieces || l.quantity) || 0), 0);
+                  // Precomputed total pieces for this party from piecesByPartyId
+                  const totalPieces = piecesByPartyId.get(String(p.partyId ?? '').trim()) || 0;
                   return (
                     <div
                       key={p.partyId}
@@ -1538,10 +1544,18 @@ export default function Dashboard() {
               </span>
             </div>
             <Link
-              to={isParty
-                ? (recentLotsStatusFilter !== 'all' ? `/party-ledger?status=${encodeURIComponent(recentLotsStatusFilter)}` : '/party-ledger')
-                : (recentLotsStatusFilter !== 'all' ? `/ghausia?status=${encodeURIComponent(recentLotsStatusFilter)}` : '/ghausia')
-              }
+              to={(() => {
+                if (isParty) {
+                  return recentLotsStatusFilter !== 'all'
+                    ? `/party-ledger?status=${encodeURIComponent(recentLotsStatusFilter)}`
+                    : '/party-ledger';
+                }
+                const params = new URLSearchParams();
+                if ((businessOwners || []).length > 1) params.set('viewAll', '1');
+                if (recentLotsStatusFilter !== 'all') params.set('status', recentLotsStatusFilter);
+                const q = params.toString();
+                return q ? `/ghausia?${q}` : '/ghausia';
+              })()}
               style={{ fontSize: 12, fontWeight: 600, color: 'var(--primary-light, #3b82f6)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
               View All {recentLotsStatusFilter !== 'all' ? `(${byStatusCount(recentLotsStatusFilter)})` : ''} →
@@ -1616,10 +1630,14 @@ export default function Dashboard() {
                       const lotNo = l.lotNo || l.lotNumber || '—';
                       const design = l.designNo || '—';
                       const piecesVal = l.pieces || l.quantity || 0;
-                      const business = workspaceDisplayTitleForLot(l, businessOwners, {
-                        shortIdFallback: isParty,
+                      const rawBusiness = workspaceDisplayTitleForLot(l, businessOwners, {
+                        shortIdFallback: !isParty,
                         partyObj: currentPartyObj,
                       });
+                      const business =
+                        !isParty || (showPartyWorkspaceForLot(l) && rawBusiness && rawBusiness !== '—')
+                          ? rawBusiness
+                          : '';
                       const lotDateStr = formatDisplayDate(lotRelevantDate(l, partyEditsPool[l.id], isParty));
                       return (
                         <li
@@ -1718,13 +1736,15 @@ export default function Dashboard() {
                 <div className="dash-recent-desktop table-scroll">
                   <table className="dash-recent-table fixed-grid-table">
                     <colgroup>
-                      <col style={{ width: isParty ? '13%' : '12%' }} />
-                      <col style={{ width: isParty ? '13%' : '12%' }} />
-                      <col style={{ width: isParty ? '11%' : '10%' }} />
+                      <col style={{ width: isParty ? (showPartyBusinessCol ? '13%' : '18%') : '12%' }} />
+                      <col style={{ width: isParty ? (showPartyBusinessCol ? '13%' : '18%') : '12%' }} />
+                      <col style={{ width: isParty ? (showPartyBusinessCol ? '11%' : '16%') : '10%' }} />
                       {!isParty && <col style={{ width: '17%' }} />}
-                      <col style={{ width: isParty ? '24%' : '17%' }} />
-                      <col style={{ width: isParty ? '16%' : '14%' }} />
-                      <col style={{ width: isParty ? '23%' : '18%' }} />
+                      {(!isParty || showPartyBusinessCol) && (
+                        <col style={{ width: isParty ? '24%' : '17%' }} />
+                      )}
+                      <col style={{ width: isParty ? (showPartyBusinessCol ? '16%' : '22%') : '14%' }} />
+                      <col style={{ width: isParty ? (showPartyBusinessCol ? '23%' : '26%') : '18%' }} />
                     </colgroup>
                     <thead>
                       <tr>
@@ -1732,7 +1752,7 @@ export default function Dashboard() {
                         <th>Design</th>
                         <th>Pieces</th>
                         {!isParty && <th>Party</th>}
-                        <th>Business</th>
+                        {(!isParty || showPartyBusinessCol) && <th>Business</th>}
                         <th>Date</th>
                         <th>Status</th>
                       </tr>
@@ -1769,19 +1789,24 @@ export default function Dashboard() {
                               </span>
                             </td>
                           )}
-                          <td style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
-                            {(() => {
-                              const bizTitle = workspaceDisplayTitleForLot(l, businessOwners, {
-                                shortIdFallback: isParty,
-                                partyObj: currentPartyObj,
-                              });
-                              return (
-                                <span className="table-cell-ellipsis" title={typeof bizTitle === 'string' ? bizTitle : ''}>
-                                  {bizTitle}
-                                </span>
-                              );
-                            })()}
-                          </td>
+                          {(!isParty || showPartyBusinessCol) && (
+                            <td style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
+                              {(() => {
+                                const bizTitle =
+                                  !isParty || showPartyWorkspaceForLot(l)
+                                    ? workspaceDisplayTitleForLot(l, businessOwners, {
+                                        shortIdFallback: !isParty,
+                                        partyObj: currentPartyObj,
+                                      })
+                                    : '—';
+                                return (
+                                  <span className="table-cell-ellipsis" title={typeof bizTitle === 'string' && bizTitle !== '—' ? bizTitle : ''}>
+                                    {bizTitle}
+                                  </span>
+                                );
+                              })()}
+                            </td>
+                          )}
                           <td style={{ color: 'var(--text-secondary)', fontSize: 12, whiteSpace: 'nowrap' }}>
                             {formatDisplayDate(lotRelevantDate(l, partyEditsPool[l.id], isParty))}
                           </td>
@@ -2075,9 +2100,15 @@ export default function Dashboard() {
                 className="btn btn-primary"
                 onClick={() => {
                   const lotNo = selectedLotDetail.lotNo || selectedLotDetail.lotNumber;
+                  const adminParams = new URLSearchParams();
+                  if ((businessOwners || []).length > 1) adminParams.set('viewAll', '1');
+                  if (lotNo) adminParams.set('search', lotNo);
+                  const adminQuery = adminParams.toString();
                   const targetUrl = isParty
                     ? `/party-ledger?lotId=${selectedLotDetail.id}&search=${encodeURIComponent(lotNo || '')}`
-                    : `/ghausia?search=${encodeURIComponent(lotNo || '')}`;
+                    : adminQuery
+                      ? `/ghausia?${adminQuery}`
+                      : '/ghausia';
                   setSelectedLotDetail(null);
                   navigate(targetUrl);
                 }}
@@ -2141,15 +2172,17 @@ export default function Dashboard() {
                   </span>
                 </div>
               )}
-              <div className="dash-lot-detail-item">
-                <span className="dash-lot-detail-label">Workspace / Collection</span>
-                <span className="dash-lot-detail-value">
-                  {workspaceDisplayTitleForLot(selectedLotDetail, businessOwners, {
-                    shortIdFallback: isParty,
-                    partyObj: currentPartyObj,
-                  }) || '—'}
-                </span>
-              </div>
+              {(!isParty || showPartyWorkspaceForLot(selectedLotDetail)) && (
+                <div className="dash-lot-detail-item">
+                  <span className="dash-lot-detail-label">Workspace / Collection</span>
+                  <span className="dash-lot-detail-value">
+                    {workspaceDisplayTitleForLot(selectedLotDetail, businessOwners, {
+                      shortIdFallback: !isParty,
+                      partyObj: currentPartyObj,
+                    }) || '—'}
+                  </span>
+                </div>
+              )}
               <div className="dash-lot-detail-item">
                 <span className="dash-lot-detail-label">Fabric / Item Type</span>
                 <span className="dash-lot-detail-value">

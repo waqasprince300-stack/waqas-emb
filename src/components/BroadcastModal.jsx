@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp, useAppStatus } from '../context/AppContext';
 import { apiService } from '../services/api';
 import Swal from 'sweetalert2';
 import LoaderDashboard from './LoaderDashboard';
 import { Modal, FormGroup } from './UI';
 
 export default function BroadcastModal({ isOpen, onClose }) {
-  const { parties, activeAnnouncement, setActiveAnnouncement } = useApp();
+  const { parties } = useApp();
+  const { activeAnnouncement, setActiveAnnouncement } = useAppStatus();
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [severity, setSeverity] = useState('info');
@@ -132,7 +133,7 @@ export default function BroadcastModal({ isOpen, onClose }) {
 
         <FormGroup label="Message / Details">
           <textarea 
-            className="form-input" 
+            className="form-textarea" 
             rows="3" 
             value={body} 
             onChange={e => setBody(e.target.value)} 
@@ -141,9 +142,9 @@ export default function BroadcastModal({ isOpen, onClose }) {
           />
         </FormGroup>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+        <div className="grid-2">
           <FormGroup label="Target Audience" half>
-            <select className="form-input" value={targetPartyId} onChange={e => setTargetPartyId(e.target.value)}>
+            <select className="form-select" value={targetPartyId} onChange={e => setTargetPartyId(e.target.value)}>
               <option value="all">All Parties</option>
               {parties?.map(p => (
                 <option key={p.id} value={p.id}>{p.name}</option>
@@ -152,7 +153,7 @@ export default function BroadcastModal({ isOpen, onClose }) {
           </FormGroup>
 
           <FormGroup label="Type / Color" half>
-            <select className="form-input" value={severity} onChange={e => setSeverity(e.target.value)}>
+            <select className="form-select" value={severity} onChange={e => setSeverity(e.target.value)}>
               <option value="info">Info (Blue 📢)</option>
               <option value="warning">Warning (Orange ⚠️)</option>
               <option value="urgent">Urgent / Bounty (Red 🔥)</option>
@@ -162,7 +163,7 @@ export default function BroadcastModal({ isOpen, onClose }) {
         </div>
 
         <FormGroup label="Duration (How long it shows)">
-          <select className="form-input" value={durationHours} onChange={e => setDurationHours(e.target.value)}>
+          <select className="form-select" value={durationHours} onChange={e => setDurationHours(e.target.value)}>
             <option value="1">1 Hour</option>
             <option value="24">24 Hours</option>
             <option value="72">3 Days</option>

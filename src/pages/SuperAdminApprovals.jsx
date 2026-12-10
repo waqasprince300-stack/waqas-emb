@@ -415,7 +415,12 @@ export default function SuperAdminApprovals() {
           <button
             type="button"
             className="btn btn-success btn-xs"
-            disabled={busy}
+            disabled={busy || row.canEnable === false}
+            title={
+              row.canEnable === false
+                ? row.enableBlockedReason || 'Cannot enable this party user'
+                : 'Re-enable party user login'
+            }
             onClick={() => handleEnablePartyUser(row)}
           >
             <RotateCcw size={12} />
@@ -612,10 +617,10 @@ export default function SuperAdminApprovals() {
           </div>
           {activeTab === 'partyUsers' && (
             <select
-              className="select-input"
+              className="form-select"
               value={orgFilter}
               onChange={(e) => setOrgFilter(e.target.value)}
-              style={{ minWidth: 220, padding: '6px 10px' }}
+              style={{ minWidth: 220, flex: '1 1 220px', maxWidth: '100%', padding: '6px 32px 6px 10px' }}
               aria-label="Filter by organization admin"
             >
               <option value="all">All Organizations ({admins.length})</option>
@@ -739,7 +744,7 @@ export default function SuperAdminApprovals() {
 
           <div className="mobile-only-ghausia-cards">
             {visibleRows.map((row) => (
-              <div key={row._id} className="ghausia-mobile-card">
+              <div key={row._id} className="ghausia-mobile-card" style={{ padding: 16 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                   <div>
                     <div style={{ fontWeight: 700, fontSize: 15 }}>{row.name || '—'}</div>
@@ -831,7 +836,7 @@ export default function SuperAdminApprovals() {
             {visibleRows.map((row) => {
               const orgAdmin = row.ownerId || row.pendingForAdminId;
               return (
-                <div key={row._id} className="ghausia-mobile-card">
+                <div key={row._id} className="ghausia-mobile-card" style={{ padding: 16 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                     <div>
                       <div style={{ fontWeight: 700, fontSize: 15 }}>{row.name || '—'}</div>

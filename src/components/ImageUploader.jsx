@@ -195,7 +195,7 @@ export default function ImageUploader({
     height: thumbSize,
     borderRadius: 10,
     border: '1px dashed var(--border, #c7d2fe)',
-    background: '#F8FAFF',
+    background: 'var(--primary-bg, #f8faff)',
     cursor: busy ? 'wait' : 'pointer',
     color: 'var(--purple, #4338ca)',
     fontSize: 12,
@@ -233,7 +233,7 @@ export default function ImageUploader({
                 width: thumbSize,
                 height: thumbSize,
                 borderRadius: 10,
-                border: '1px solid #E5E7EB',
+                border: '1px solid var(--border, #e5e7eb)',
                 background: 'var(--primary-bg, #f8fafc)',
                 boxShadow: '0 1px 2px rgba(15,23,42,0.06)',
               }}

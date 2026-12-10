@@ -96,9 +96,11 @@ export function normalizeStitchRow(row, customParts = []) {
       ? ''
       : rawRepeat == null
         ? 1
-        : Number.isFinite(Number(rawRepeat))
-          ? Math.max(0, Number(rawRepeat))
-          : 1;
+        : typeof rawRepeat === 'string' && /^\d*\.?\d*$/.test(rawRepeat.trim())
+          ? rawRepeat.trim()
+          : Number.isFinite(Number(rawRepeat))
+            ? Math.max(0, Number(rawRepeat))
+            : 1;
   if (!part && !label) {
     return {
       ...emptyStitchRow('', customParts),
