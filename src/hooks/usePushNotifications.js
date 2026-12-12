@@ -19,7 +19,7 @@ function urlBase64ToUint8Array(base64String) {
 
 const PushNotificationsContext = createContext(null);
 
-function usePushNotificationsInternal({ isAuthenticated = false, userId = '', autoSyncIfGranted = true } = {}) {
+function usePushNotificationsInternal({ isAuthenticated = false, userId = '', userRole = '', autoSyncIfGranted = true } = {}) {
   const isSupported =
     typeof window !== 'undefined' &&
     'serviceWorker' in navigator &&
@@ -113,7 +113,8 @@ function usePushNotificationsInternal({ isAuthenticated = false, userId = '', au
 
   // If user already granted permission, ensure backend has their active push token silently once per user session
   useEffect(() => {
-    if (!isAuthenticated || !isSupported) {
+    const isPushRoleEligible = !userRole || userRole === 'admin' || userRole === 'party';
+    if (!isAuthenticated || !isSupported || !isPushRoleEligible) {
       syncedUserKeyRef.current = '';
       return;
     }
@@ -141,7 +142,7 @@ function usePushNotificationsInternal({ isAuthenticated = false, userId = '', au
         }
       }
     });
-  }, [isAuthenticated, userId, isSupported, autoSyncIfGranted, checkSubscription]);
+  }, [isAuthenticated, userId, userRole, isSupported, autoSyncIfGranted, checkSubscription]);
 
   return useMemo(
     () => ({
@@ -162,6 +163,7 @@ export function PushNotificationsProvider({ children }) {
   const value = usePushNotificationsInternal({
     isAuthenticated,
     userId: user?._id || user?.id || '',
+    userRole: user?.role || '',
     autoSyncIfGranted: true,
   });
   return (

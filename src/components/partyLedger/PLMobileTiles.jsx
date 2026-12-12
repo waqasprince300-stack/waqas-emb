@@ -10,6 +10,8 @@ import {
 } from '../../utils/partyFacingLabels';
 
 import { partyFacingStatusLabel, adminLotNotDispatched } from '../../utils/ledgerStatusHelpers';
+import { lotStatusTone, lotKind, isPairedWithPrevious } from '../../utils/lotStatusVisuals';
+import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
 
 /**
  * PLMobileTiles — Renders the tile-view for mobile Party Ledger.
@@ -46,17 +48,19 @@ export default function PLMobileTiles({
       {filtered.length === 0 ? (
         <EmptyState message={isParty ? 'No lots found' : 'No assigned lots found'} />
       ) : (
-        paginatedLots.map((l) => {
+        paginatedLots.map((l, idx) => {
           const pe = ledgerPartyEdits[l.id] || {};
           const displayStatus = getDisplayStatus(l);
           const partyBillOnly = getPartyLedgerBillDisplay(pe);
           const displayComplete = getDisplayCompleteDate(l, pe);
+          const tone = lotStatusTone(displayStatus);
+          const pairedMain = isPairedWithPrevious(paginatedLots, idx) ? paginatedLots[idx - 1] : null;
 
           return (
             <div
               key={`pl-tile-${l.id}`}
               data-pl-lot-id={l.id}
-              className="lot-tile-card modern-lot-card stagger-item"
+              className={`lot-tile-card modern-lot-card stagger-item lot-tone-card lot-tone--${tone}${lotKind(l) === 'dupatta' ? ' lot-card--dupatta' : ''}`}
               style={
                 String(highlightLotId) === String(l.id)
                   ? { background: 'var(--warning-bg, #fef3c7)', outline: '2px solid var(--warning, #f59e0b)' }
@@ -64,18 +68,22 @@ export default function PLMobileTiles({
               }
             >
               <div className="lot-tile-header">
-                <div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <div className="lot-tile-number">Lot #{l.lotNo || l.lotNumber}</div>
-                  {l.designNo ? <div className="lot-tile-design">Design #{l.designNo}</div> : null}
-                </div>
-                <div>
-                  {displayStatus === 'Completed' ? (
-                    <span className="badge-completed">Completed</span>
-                  ) : displayStatus === 'Pending review' ? (
-                    <span className="badge-review">{partyFacingStatusLabel('Pending review', isParty)}</span>
-                  ) : (
-                    <span className="badge-status">{partyFacingStatusLabel(displayStatus, isParty)}</span>
+                  {lotKind(l) && (
+                    <div>
+                      <LotKindBadge lot={l} compact />
+                    </div>
                   )}
+                  {l.designNo ? <div className="lot-tile-design">Design #{l.designNo}</div> : null}
+                  {pairedMain && (
+                    <span className="lot-pair-note">↳ #{pairedMain.lotNo || pairedMain.lotNumber} ka dupatta</span>
+                  )}
+                </div>
+                <div style={{ flexBasis: '100%' }}>
+                  <span className={`lot-tone-pill lot-tone--${tone}`}>
+                    {displayStatus === 'Completed' ? 'Completed' : partyFacingStatusLabel(displayStatus, isParty)}
+                  </span>
                 </div>
               </div>
 
@@ -85,6 +93,7 @@ export default function PLMobileTiles({
                   Col: <strong>{l.colors || 0}</strong>{' · '}
                   Pcs: <strong>{l.pieces || 0}</strong>
                 </div>
+                <LotAlertTags lot={l} withPartyStatus={displayStatus} partyView={isParty} showMissingParty={false} />
 
                 <div className="lot-tile-info" style={{ flex: 1, marginTop: 4, marginBottom: 8 }}>
                   {showPartyNameCol && <div>Party: <strong>{getPartyNameLocal(l.partyId, l.partyName)}</strong></div>}
@@ -226,7 +235,7 @@ export default function PLMobileTiles({
               {displayStatus !== 'Completed' && displayStatus !== 'Pending review' && !(displayStatus === 'Pending' && isParty) && (
                 <div className="lot-tile-footer" style={{ justifyContent: 'flex-end' }}>
                   <select
-                    className="form-select"
+                    className={`form-select lot-tone-select lot-tone--${tone}`}
                     style={{ padding: '4px 8px', borderRadius: 6, width: '100%', maxWidth: '100%', textAlign: 'center' }}
                     value={displayStatus === 'Rejected' ? 'Rejected' : displayStatus}
                     onChange={(e) => handleRowStatusChange(l, e.target.value)}

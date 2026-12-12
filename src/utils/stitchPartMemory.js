@@ -1,5 +1,17 @@
-const STORAGE_KEY = 'waqas_emb_stitch_parts_v1';
+const BASE_STORAGE_KEY = 'waqas_emb_stitch_parts_v1';
+const AUTH_SESSION_KEY = 'waqas_emb_auth_session';
 const MAX_CUSTOM = 40;
+
+function getScopedStorageKey() {
+  try {
+    const raw = localStorage.getItem(AUTH_SESSION_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const uid = String(parsed?.user?._id || parsed?.user?.id || '').trim();
+    return uid ? `${BASE_STORAGE_KEY}:${uid}` : `${BASE_STORAGE_KEY}:anon`;
+  } catch {
+    return `${BASE_STORAGE_KEY}:anon`;
+  }
+}
 
 function toSlug(label) {
   return (
@@ -17,7 +29,7 @@ export function customPartId(label) {
 
 export function loadCustomStitchParts() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getScopedStorageKey());
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -43,7 +55,7 @@ export function saveCustomStitchPart(label) {
   const withoutDup = existing.filter((p) => p.label.toLowerCase() !== lower && p.id !== id);
   const next = [{ id, label: trimmed }, ...withoutDup].slice(0, MAX_CUSTOM);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(getScopedStorageKey(), JSON.stringify(next));
   } catch {
     /* quota */
   }

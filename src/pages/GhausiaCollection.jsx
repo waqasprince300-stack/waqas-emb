@@ -2,7 +2,11 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import Swal from 'sweetalert2';
 import { useLocation } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
-import { ownerBillsCacheKey, ownerDefaultsCacheKey } from '../utils/ownerBillCache';
+import {
+  billBelongsToWorkspace,
+  computeOwnerBillNextDefaults,
+  sortOwnerBillsNewestFirst,
+} from '../utils/ownerBillDefaults';
 import BusinessOwnerSwitcher from '../components/BusinessOwnerSwitcher';
 import LotStatusSelect from '../components/LotStatusSelect';
 import PartyPickerSelect from '../components/PartyPickerSelect';
@@ -63,6 +67,8 @@ import CompleteBillModal from '../components/ghausia/CompleteBillModal';
 import OwnerBillModal from '../components/ledger/OwnerBillModal';
 import OwnerBillsListModal from '../components/ledger/OwnerBillsListModal';
 import WorkspaceChooserModal from '../components/ledger/WorkspaceChooserModal';
+import { LotStatusChips } from '../components/lots/LotVisuals';
+import { pairLinkedLots, adminStatusShortLabel } from '../utils/lotStatusVisuals';
 import { ownerSettledAmountForLot } from '../utils/lotKeyHelpers';
 import { isAutoOwnerLotSettlement, isOwnerPartyMatch } from '../utils/paymentDisplay';
 import {
@@ -80,6 +86,7 @@ export default function GhausiaCollection() {
     reportingLots,
     reportingPayments,
     reportingPartyEdits,
+    reportingOwnerBills,
     addLot,
     updateLot,
     deleteLot,
@@ -95,10 +102,14 @@ export default function GhausiaCollection() {
     activeBusinessOwnerId,
     businessOwners,
     viewAllWorkspaces,
+    selectBusinessOwner,
     selectAllWorkspacesView,
     refreshData,
     markLotsBilledLocally,
     revertLotsBilledLocally,
+    applyOwnerBillSavedLocally,
+    applyOwnerBillDeletedLocally,
+    replaceWorkspaceOwnerBills,
   } = useApp();
 
   const collectionLots = useMemo(
@@ -509,7 +520,7 @@ export default function GhausiaCollection() {
       if (isCompleted) return false;
       return statusFilter === 'All' || l.status === statusFilter;
     });
-    return [...list].sort((a, b) => compareWorkspaceLots(a, b));
+    return pairLinkedLots([...list].sort((a, b) => compareWorkspaceLots(a, b)));
   }, [
     effectiveCollectionLots,
     debouncedSearch,
@@ -632,6 +643,33 @@ export default function GhausiaCollection() {
   const displayOthersTabCount = debouncedSearch.trim() ? searchOthersCount : othersTabCount;
   const displayCompletedLotsCount = debouncedSearch.trim() ? searchCompletedCount : completedLotsCount;
 
+  /** One-tap status chips: counts respect every filter except the status filter itself. */
+  const statusChipOptions = useMemo(() => {
+    let lots = visibleLots.filter((l) => !isLotCompletedOrBilled(l));
+    if (highlightedBillableLotId) {
+      lots = lots.filter((l) => String(l.id) === String(highlightedBillableLotId));
+    }
+    if (stuckLotIdsFilter.length > 0) {
+      lots = lots.filter((l) => stuckLotIdsFilter.includes(String(l.id)));
+    }
+    if (debouncedSearch.trim()) {
+      lots = lots.filter((l) => matchLotSearch(l, debouncedSearch, searchField, partyMap));
+    }
+    const counts = {};
+    for (const l of lots) {
+      const s = String(l.status || '').trim().toLowerCase();
+      counts[s] = (counts[s] || 0) + 1;
+    }
+    return [
+      { value: 'All', label: 'Sab', count: lots.length },
+      ...STATUS_OPTIONS.filter((s) => s !== 'completed').map((s) => ({
+        value: s,
+        label: adminStatusShortLabel(s),
+        count: counts[s] || 0,
+      })),
+    ];
+  }, [visibleLots, highlightedBillableLotId, stuckLotIdsFilter, debouncedSearch, searchField, partyMap, isLotCompletedOrBilled]);
+
   // Selected billable lot object
   const highlightedLot = useMemo(() => {
     if (!highlightedBillableLotId) return null;
@@ -739,110 +777,75 @@ export default function GhausiaCollection() {
     return activeBillOwnerId;
   }, [selectedBillToView, viewAllWorkspaces, billTargetOwnerId, activeBillOwnerId]);
 
-  // Synchronous cache lookup so there is ZERO flash of stale amount on page load / navigation
-  const [ownerBills, setOwnerBills] = useState(() => {
-    try {
-      const targetId = (!viewAllWorkspaces && activeBusinessOwnerId)
-        ? String(activeBusinessOwnerId)
-        : (businessOwners && businessOwners.length > 0 ? String(businessOwners[0].id || businessOwners[0]._id) : '');
-      if (targetId) {
-        const cached = sessionStorage.getItem(ownerBillsCacheKey(targetId));
-        if (cached) return JSON.parse(cached);
-      }
-    } catch (_) {
-      // ignore cache read error
+  // Live workspace Owner Bills map derived directly from AppContext (zero stale sessionStorage reads)
+  const allWorkspaceBillsMap = useMemo(() => {
+    const map = {};
+    for (const o of businessOwners || []) {
+      const oid = String(o.id || o._id || '').trim();
+      if (!oid) continue;
+      const isPrimary = oid === primaryOwnerId;
+      const wsBills = sortOwnerBillsNewestFirst(
+        (reportingOwnerBills || []).filter((b) =>
+          billBelongsToWorkspace(b, oid, { isPrimary })
+        )
+      );
+      const wsPays = (effectivePayments || []).filter((p) => {
+        const pBiz = String(p.businessOwnerId || p.ownerWorkspaceId || '').trim();
+        return pBiz ? pBiz === oid : isPrimary;
+      });
+      map[oid] = {
+        bills: wsBills,
+        defaults: computeOwnerBillNextDefaults(wsBills, wsPays),
+      };
     }
-    return [];
-  });
+    return map;
+  }, [businessOwners, primaryOwnerId, reportingOwnerBills, effectivePayments]);
 
-  const [ownerBillsDefaults, setOwnerBillsDefaults] = useState(() => {
-    try {
-      const targetId = (!viewAllWorkspaces && activeBusinessOwnerId)
-        ? String(activeBusinessOwnerId)
-        : (businessOwners && businessOwners.length > 0 ? String(businessOwners[0].id || businessOwners[0]._id) : '');
-      if (targetId) {
-        const cached = sessionStorage.getItem(ownerDefaultsCacheKey(targetId));
-        if (cached) return JSON.parse(cached);
-      }
-    } catch (_) {
-      // ignore cache read error
+  const ownerBills = useMemo(() => {
+    if (activeBillOwnerId && allWorkspaceBillsMap[activeBillOwnerId]) {
+      return allWorkspaceBillsMap[activeBillOwnerId].bills;
     }
-    return null;
-  });
+    if (!activeBillOwnerId) return [];
+    const isPrimary = !primaryOwnerId || activeBillOwnerId === primaryOwnerId;
+    return (reportingOwnerBills || []).filter((b) =>
+      billBelongsToWorkspace(b, activeBillOwnerId, { isPrimary })
+    );
+  }, [activeBillOwnerId, primaryOwnerId, allWorkspaceBillsMap, reportingOwnerBills]);
 
-  const [allWorkspaceBillsMap, setAllWorkspaceBillsMap] = useState({});
+  const ownerBillsDefaults = useMemo(() => {
+    if (activeBillOwnerId && allWorkspaceBillsMap[activeBillOwnerId]) {
+      return allWorkspaceBillsMap[activeBillOwnerId].defaults;
+    }
+    return computeOwnerBillNextDefaults(ownerBills, effectivePayments);
+  }, [activeBillOwnerId, allWorkspaceBillsMap, ownerBills, effectivePayments]);
 
-  const fetchOwnerBills = useCallback(async () => {
-    if (viewAllWorkspaces && businessOwners && businessOwners.length > 1) {
-      try {
-        const entries = await Promise.all(
-          businessOwners.map(async (o) => {
-            const oid = String(o.id || o._id);
-            try {
-              const res = await apiService.getOwnerBills(oid);
-              const bList = res?.bills || [];
-              const bDefs = res?.nextDefaults || null;
-              try {
-                sessionStorage.setItem(ownerBillsCacheKey(oid), JSON.stringify(bList));
-                sessionStorage.setItem(ownerDefaultsCacheKey(oid), JSON.stringify(bDefs));
-              } catch (cacheErr) {
-                console.warn('Owner bill cache skipped:', cacheErr?.message || cacheErr);
-              }
-              return [oid, { bills: bList, defaults: bDefs }];
-            } catch (_) {
-              return [oid, null];
-            }
-          })
-        );
-        const nextMap = {};
-        for (const [oid, val] of entries) {
-          if (val) nextMap[oid] = val;
+  const fetchOwnerBills = useCallback(async (explicitOwnerId = '') => {
+    const targets = [];
+    if (explicitOwnerId) {
+      targets.push(String(explicitOwnerId));
+    } else if (viewAllWorkspaces && businessOwners && businessOwners.length > 1) {
+      businessOwners.forEach((o) => {
+        const oid = String(o.id || o._id || '').trim();
+        if (oid) targets.push(oid);
+      });
+    } else if (activeBillOwnerId) {
+      targets.push(activeBillOwnerId);
+    }
+    if (targets.length === 0) return;
+
+    await Promise.all(
+      targets.map(async (oid) => {
+        try {
+          const res = await apiService.getOwnerBills(oid);
+          if (Array.isArray(res?.bills)) {
+            replaceWorkspaceOwnerBills?.(oid, res.bills);
+          }
+        } catch (_) {
+          // Ignore background bill sync errors silently
         }
-        setAllWorkspaceBillsMap(nextMap);
-        if (activeBillOwnerId && nextMap[activeBillOwnerId]) {
-          setOwnerBills(nextMap[activeBillOwnerId].bills);
-          setOwnerBillsDefaults(nextMap[activeBillOwnerId].defaults);
-        }
-      } catch (_) {
-        // ignore
-      }
-      return;
-    }
-    if (!activeBillOwnerId) {
-      setOwnerBills([]);
-      setOwnerBillsDefaults(null);
-      return;
-    }
-    try {
-      const res = await apiService.getOwnerBills(activeBillOwnerId);
-      const bills = res?.bills || [];
-      const defaults = res?.nextDefaults || null;
-      setOwnerBills(bills);
-      setOwnerBillsDefaults(defaults);
-      try {
-        sessionStorage.setItem(ownerBillsCacheKey(activeBillOwnerId), JSON.stringify(bills));
-        sessionStorage.setItem(ownerDefaultsCacheKey(activeBillOwnerId), JSON.stringify(defaults));
-      } catch (_) {
-        // ignore cache write error
-      }
-    } catch (_) {
-      // Ignore background bill sync errors silently
-    }
-  }, [activeBillOwnerId, viewAllWorkspaces, businessOwners]);
-
-  useEffect(() => {
-    try {
-      if (activeBillOwnerId) {
-        const cached = sessionStorage.getItem(ownerBillsCacheKey(activeBillOwnerId));
-        if (cached) setOwnerBills(JSON.parse(cached));
-        const cachedDefs = sessionStorage.getItem(ownerDefaultsCacheKey(activeBillOwnerId));
-        if (cachedDefs) setOwnerBillsDefaults(JSON.parse(cachedDefs));
-      }
-    } catch (_) {
-      // ignore cache read error
-    }
-    fetchOwnerBills();
-  }, [activeBillOwnerId, fetchOwnerBills]);
+      })
+    );
+  }, [activeBillOwnerId, viewAllWorkspaces, businessOwners, replaceWorkspaceOwnerBills]);
 
   // ─── Billable Lots (Strictly 'received back' and unbilled; newest approved always on top) ───
   const billable = useMemo(
@@ -890,22 +893,11 @@ export default function GhausiaCollection() {
   }, [modalOwnerWorkspace, viewAllWorkspaces, activeWorkspace]);
 
   const modalOwnerBills = useMemo(() => {
-    if (viewAllWorkspaces && modalOwnerId && allWorkspaceBillsMap[modalOwnerId]?.bills) {
+    if (modalOwnerId && allWorkspaceBillsMap[modalOwnerId]?.bills) {
       return allWorkspaceBillsMap[modalOwnerId].bills;
     }
-    if (modalOwnerId && modalOwnerId === activeBillOwnerId && ownerBills.length > 0) {
-      return ownerBills;
-    }
-    if (modalOwnerId) {
-      try {
-        const cached = sessionStorage.getItem(ownerBillsCacheKey(modalOwnerId));
-        if (cached) return JSON.parse(cached);
-      } catch (_) {
-        /* ignore */
-      }
-    }
     return ownerBills;
-  }, [viewAllWorkspaces, modalOwnerId, activeBillOwnerId, allWorkspaceBillsMap, ownerBills]);
+  }, [modalOwnerId, allWorkspaceBillsMap, ownerBills]);
 
   const modalFirstBillAnchorMs = useMemo(() => {
     const finalized = (modalOwnerBills || []).filter((b) => b.status !== 'draft');
@@ -1083,28 +1075,38 @@ export default function GhausiaCollection() {
   };
   const billableTotal = billable.reduce((s, l) => s + getOwnerUnpaidBalance(l), 0);
 
+  const allBillableLotsAllWorkspaces = useMemo(
+    () =>
+      (reportingLots || [])
+        .map((l) => {
+          const opt = optimisticCompletions[String(l.id)];
+          return opt?.lotPatch ? { ...l, ...opt.lotPatch } : l;
+        })
+        .filter(
+          (l) =>
+            l.status === 'received back' &&
+            !l.ownerBillId &&
+            !l.billedInBillNo
+        ),
+    [reportingLots, optimisticCompletions]
+  );
+
   const billableWorkspaceSummaries = useMemo(() => {
+    const paymentsPoolForAll = viewAllWorkspaces ? effectivePayments : reportingPayments;
     return (businessOwners || []).map((o) => {
       const oid = String(o.id || o._id || '').trim();
       const isPrimary = oid === primaryOwnerId;
-      const wsLots = billable.filter((l) =>
+      const wsLots = allBillableLotsAllWorkspaces.filter((l) =>
         l.businessOwnerId ? String(l.businessOwnerId) === oid : isPrimary
       );
-      const wsTotal = wsLots.reduce((s, l) => s + getOwnerUnpaidBalance(l), 0);
+      const wsTotal = wsLots.reduce((s, l) => {
+        const expected = getBusinessBillAmount(l);
+        const settled = ownerSettledAmountForLot(l, paymentsPoolForAll, primaryOwnerId);
+        return s + Math.max(0, expected - settled);
+      }, 0);
 
-      let wsBills = allWorkspaceBillsMap[oid]?.bills;
-      if (!wsBills && oid === activeBillOwnerId && ownerBills.length > 0) {
-        wsBills = ownerBills;
-      }
-      if (!wsBills) {
-        try {
-          const cached = sessionStorage.getItem(ownerBillsCacheKey(oid));
-          wsBills = cached ? JSON.parse(cached) : [];
-        } catch (_) {
-          wsBills = [];
-        }
-      }
-      const finalized = (wsBills || []).filter((b) => b.status !== 'draft');
+      const wsBills = allWorkspaceBillsMap[oid]?.bills || [];
+      const finalized = wsBills.filter((b) => b.status !== 'draft');
       const sortedFinalized = [...finalized].sort((a, b) => {
         const bd = Number(b.bookNo || 1) - Number(a.bookNo || 1);
         if (bd !== 0) return bd;
@@ -1123,7 +1125,15 @@ export default function GhausiaCollection() {
         latestBill: sortedFinalized[0] || null,
       };
     });
-  }, [businessOwners, primaryOwnerId, billable, getOwnerUnpaidBalance, allWorkspaceBillsMap, activeBillOwnerId, ownerBills]);
+  }, [
+    businessOwners,
+    primaryOwnerId,
+    allBillableLotsAllWorkspaces,
+    viewAllWorkspaces,
+    effectivePayments,
+    reportingPayments,
+    allWorkspaceBillsMap,
+  ]);
 
   const billableSectionLots = useMemo(() => {
     if (!viewAllWorkspaces || billableWorkspaceFilter === 'all') return billable;
@@ -1245,19 +1255,7 @@ export default function GhausiaCollection() {
       let anyAnchored = false;
       for (const o of businessOwners) {
         const oid = String(o.id || o._id || '').trim();
-        let wsEntry = allWorkspaceBillsMap[oid];
-        if (!wsEntry) {
-          try {
-            const cBills = sessionStorage.getItem(ownerBillsCacheKey(oid));
-            const cDefs = sessionStorage.getItem(ownerDefaultsCacheKey(oid));
-            wsEntry = {
-              bills: cBills ? JSON.parse(cBills) : [],
-              defaults: cDefs ? JSON.parse(cDefs) : null,
-            };
-          } catch (_) {
-            wsEntry = { bills: [], defaults: null };
-          }
-        }
+        const wsEntry = allWorkspaceBillsMap[oid] || { bills: [], defaults: null };
         const res = computeWorkspaceOwnerReceivable({
           bizId: oid,
           bizName: o.name,
@@ -1563,13 +1561,20 @@ export default function GhausiaCollection() {
         if (failed.length > 0) parts.push(`${failed.length} failed`);
         if (noteFailedCount > 0) parts.push(`${noteFailedCount} admin note${noteFailedCount === 1 ? '' : 's'} failed`);
 
+        const escapeSwalHtml = (v) =>
+          String(v ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
         await Swal.fire({
           icon: failed.length > 0 || noteFailedCount > 0 ? 'warning' : 'success',
           title: 'Bulk save done',
-          html: `<p style="margin:0 0 8px">${parts.join(' · ')}</p>${failed.length > 0
+          html: `<p style="margin:0 0 8px">${parts.map(escapeSwalHtml).join(' · ')}</p>${failed.length > 0
             ? `<p style="margin:0;font-size:13px;color:var(--text-muted, #64748b)">${failed
               .slice(0, 5)
-              .map((f) => `${f.lotNumber}: ${f.message}`)
+              .map((f) => `${escapeSwalHtml(f.lotNumber)}: ${escapeSwalHtml(f.message)}`)
               .join('<br/>')}${failed.length > 5 ? '<br/>…' : ''}</p>`
             : ''
             }`,
@@ -1673,13 +1678,13 @@ export default function GhausiaCollection() {
             {
               ...(saveForm.status === 'completed'
                 ? {
-                    overrideStatus: 'Completed',
-                    completeDate:
-                      saveForm.receivedBackDate ||
-                      partyEdits[prev.id]?.completeDate ||
-                      prev.receivedBackDate ||
-                      today,
-                  }
+                  overrideStatus: 'Completed',
+                  completeDate:
+                    saveForm.receivedBackDate ||
+                    partyEdits[prev.id]?.completeDate ||
+                    prev.receivedBackDate ||
+                    today,
+                }
                 : {}),
               ...(adminNoteMeta && !adminNoteSavedPreApproval ? adminNoteMeta : {}),
             },
@@ -1972,7 +1977,7 @@ export default function GhausiaCollection() {
             </h1>
             <p className="ghausia-hero-desc">
               {viewAllWorkspaces
-                ? 'Showing lots across every workspace. Pick a single workspace here to anchor new payments and the add-lot flow, or use "Business collection" in the lot form when adding in this view.'
+                ? 'Showing lots across every workspace. Select a workspace below to anchor new payments or add lots inside that business.'
                 : 'Manage design lots, statuses, and owner billing for this business. Use the dropdown below to switch workspace or view all workspaces.'}
             </p>
           </div>
@@ -2057,10 +2062,20 @@ export default function GhausiaCollection() {
         billable={billableSectionLots}
         billableTotal={billableSectionTotal}
         viewAllWorkspaces={viewAllWorkspaces}
+        activeBusinessOwnerId={activeBusinessOwnerId}
         businessOwners={businessOwners}
         billableWorkspaceSummaries={billableWorkspaceSummaries}
         billableWorkspaceFilter={billableWorkspaceFilter}
         setBillableWorkspaceFilter={setBillableWorkspaceFilter}
+        onSelectWorkspacePill={(targetId, wasActive) => {
+          if (viewAllWorkspaces) {
+            setBillableWorkspaceFilter(targetId === 'all' || wasActive ? 'all' : targetId);
+          } else if (targetId === 'all') {
+            selectAllWorkspacesView?.();
+          } else {
+            selectBusinessOwner?.(targetId);
+          }
+        }}
         activeBillBtnLabel={activeBillBtnLabel}
         activeHistoryBtnLabel={activeHistoryBtnLabel}
         billableCollapsed={billableCollapsed}
@@ -2316,6 +2331,17 @@ export default function GhausiaCollection() {
         </div>
       </div>
 
+      {lotTableTab === 'others' && (
+        <LotStatusChips
+          options={statusChipOptions}
+          value={statusFilter}
+          onChange={(next) => {
+            setStatusFilter(next);
+            setStuckLotIdsFilter([]);
+          }}
+        />
+      )}
+
       {/* Desktop Table */}
       <LotTableDesktop
         filtered={filtered}
@@ -2561,6 +2587,7 @@ export default function GhausiaCollection() {
           onSaved={(savedBill) => {
             const savedBizId = String(savedBill?.businessOwnerId || modalOwnerId || '');
             const billedLots = savedBill?.lots || [];
+            applyOwnerBillSavedLocally?.({ ...savedBill, businessOwnerId: savedBizId });
             if (selectedBillToView) {
               revertLotsBilledLocally(
                 selectedBillToView.id || selectedBillToView._id,
@@ -2597,7 +2624,7 @@ export default function GhausiaCollection() {
               return next;
             });
             refreshData({ force: true });
-            fetchOwnerBills();
+            fetchOwnerBills(savedBizId);
           }}
         />
       )}
@@ -2631,6 +2658,7 @@ export default function GhausiaCollection() {
             const ownerForRevert = String(
               deletedOwnerId || b?.businessOwnerId?._id || b?.businessOwnerId || modalOwnerId || ''
             );
+            applyOwnerBillDeletedLocally?.(b?.id || b?._id);
             revertLotsBilledLocally(b?.id || b?._id, b?.billNo, b?.bookNo, ownerForRevert, b?.lots);
             setOptimisticCompletions((prev) => {
               const next = { ...prev };
@@ -2641,7 +2669,7 @@ export default function GhausiaCollection() {
               return next;
             });
             refreshData({ force: true });
-            fetchOwnerBills();
+            fetchOwnerBills(ownerForRevert);
           }}
         />
       )}

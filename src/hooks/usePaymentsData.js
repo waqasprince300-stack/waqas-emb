@@ -1,12 +1,22 @@
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import { apiService } from '../services/api';
 import { businessOwnerIdToString } from '../utils/lotNormalizer';
+import { createRecentWriteRegistry } from '../utils/recentWrites';
 
 export const INITIAL_PAYMENTS = [];
 
 export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId }) {
   const [adminReportingPayments, setAdminReportingPayments] = useState(INITIAL_PAYMENTS);
   const [partyCrossPayments, setPartyCrossPayments] = useState(INITIAL_PAYMENTS);
+  /** Recent local payment writes, re-applied over stale bootstrap snapshots (prevents old totals flashing). */
+  const recentWritesRef = useRef(null);
+  if (!recentWritesRef.current) recentWritesRef.current = createRecentWriteRegistry();
+
+  const reconcileServerPayments = useCallback(
+    (list) => recentWritesRef.current.reconcile(list),
+    []
+  );
+  const resetRecentPaymentWrites = useCallback(() => recentWritesRef.current.clear(), []);
 
   const payments = useMemo(() => {
     if (userRole === 'admin') {
@@ -29,6 +39,7 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
       const payment = await trackWrite(
         apiService.createPayment({ ...p, amount: Number(p.amount) }, businessOwnerId)
       );
+      recentWritesRef.current.recordUpsert(payment);
       if (userRole === 'admin') {
         setAdminReportingPayments((arr) => [...arr, payment]);
       }
@@ -47,6 +58,7 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
         apiService.updatePayment(id, patch, businessOwnerId)
       );
       const idStr = String(id);
+      recentWritesRef.current.recordUpsert({ ...updated, id: idStr });
       const applyUpdate = (arr) =>
         arr.map((x) => (String(x.id || x._id) === idStr ? { ...x, ...updated } : x));
       if (userRole === 'admin') {
@@ -65,6 +77,7 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
       const { businessOwnerId } = opts;
       await trackWrite(apiService.deletePayment(id, businessOwnerId));
       const idStr = String(id);
+      recentWritesRef.current.recordDelete(idStr);
       if (userRole === 'admin') {
         setAdminReportingPayments((arr) => arr.filter((x) => String(x.id || x._id) !== idStr));
       }
@@ -84,5 +97,7 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
     addPayment,
     updatePayment,
     deletePayment,
+    reconcileServerPayments,
+    resetRecentPaymentWrites,
   };
 }

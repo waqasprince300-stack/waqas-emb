@@ -29,6 +29,8 @@ import { getAdminLedgerOrBusinessBill, getBusinessBillAmount } from '../utils/pa
 import { normalizeFabric } from '../utils/ghausiaHelpers';
 import { apiService } from '../services/api';
 import { formatLakhCrore } from '../utils/numberToWords';
+import { LotKindBadge, LotAlertTags } from '../components/lots/LotVisuals';
+import { lotStatusTone, pairLinkedLots, isPairedWithPrevious } from '../utils/lotStatusVisuals';
 
 function lotRelevantDate(l, partyEdit = null, isPartyView = false) {
   if (isPartyView) {
@@ -293,23 +295,50 @@ export default function Dashboard() {
     ];
   }, [isParty, scopedLots, scopedPayments, partyEditsPool]);
 
+  const effectiveLotStatus = useCallback(
+    (l) => {
+      const ls = String(l?.status || '').toLowerCase().trim();
+      if (!isParty) return ls;
+      if (ls === 'pending approval' || ls === 'rejected' || ls === 'completed' || ls === 'received back') {
+        return ls;
+      }
+      const ov = String(partyEditsPool[l?.id]?.overrideStatus || '').toLowerCase().trim();
+      if (ov === 'pending review' || ov === 'pending approval') return 'pending approval';
+      if (ov === 'rejected') return 'rejected';
+      if (ov === 'in progress') return 'in progress';
+      if (ov === 'pending') return 'pending';
+      return ls;
+    },
+    [isParty, partyEditsPool]
+  );
+
   const nonTallyScopedPayments = useMemo(
     () => scopedPayments.filter((p) => p.type !== 'Tally'),
     [scopedPayments]
   );
 
+  const ownerNamesSet = useMemo(
+    () =>
+      new Set(
+        (businessOwners || [])
+          .map((o) => String(o?.name || '').trim().toLowerCase())
+          .filter(Boolean)
+      ),
+    [businessOwners]
+  );
+
   const paidToNonOwnerParties = useMemo(() => {
     return nonTallyScopedPayments
-      .filter((p) => p.type === 'Paid' && String(p.party || '').toLowerCase().trim() !== 'owner')
+      .filter((p) => p.type === 'Paid' && !isOwnerPartyMatch(p, { allowEmpty: false, ownerNamesSet }))
       .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-  }, [nonTallyScopedPayments]);
+  }, [nonTallyScopedPayments, ownerNamesSet]);
 
   const recentPayments = useMemo(
     () =>
-      [...scopedPayments]
+      [...nonTallyScopedPayments]
         .sort((a, b) => compareRowsByUpdatedNewestFirst(a, b, 'payment'))
         .slice(0, 8),
-    [scopedPayments]
+    [nonTallyScopedPayments]
   );
 
   // Alerts logic
@@ -401,13 +430,15 @@ export default function Dashboard() {
   // Optimized single-pass calculation for lots statuses and values
   const lotStats = useMemo(() => {
     return scopedLots.reduce((acc, l) => {
-      acc.byStatus[l.status] = (acc.byStatus[l.status] || 0) + 1;
+      const effSt = effectiveLotStatus(l);
+      acc.byStatus[effSt] = (acc.byStatus[effSt] || 0) + 1;
       const bill = (Number(getBusinessBillAmount(l)) || 0);
       acc.totalLotValue += bill;
       if (String(l.status || '').toLowerCase() === 'received back' && !l.ownerBillId && !l.billedInBillNo) {
-        const settled = ownerSettledAmountForLot(l, paymentsPool, firstOwnerId);
+        const lotOwnerId = normalizedBusinessOwnerId(l) || firstOwnerId;
+        const settled = ownerSettledAmountForLot(l, paymentsPool, lotOwnerId);
         const unpaidRemaining = Math.max(0, bill - settled);
-        acc.billable.push(l);
+        acc.billable.push({ ...l, _unpaidBalance: unpaidRemaining });
         acc.billableTotal += unpaidRemaining;
       }
       if (l.status === 'completed') {
@@ -421,22 +452,24 @@ export default function Dashboard() {
       completedTotal: 0,
       totalLotValue: 0
     });
-  }, [scopedLots, paymentsPool, firstOwnerId]);
+  }, [scopedLots, paymentsPool, firstOwnerId, effectiveLotStatus]);
 
 
   const partyStats = useMemo(() => parties
     .map((p) => {
-      const lots = scopedLots.filter((l) => String(l.partyId ?? '') === String(p.id ?? ''));
+      const lots = scopedLots.filter((l) => lotBelongsToPartyUser(l, p.id, p.name));
       return {
         id: p.id,
         name: p.name,
         total: lots.length,
         value: lots.reduce((s, l) => s + (Number(getBusinessBillAmount(l)) || 0), 0),
-        completed: lots.filter((l) => l.status === 'completed').length,
-        pending: lots.filter((l) => l.status === 'pending').length,
+        completed: lots.filter((l) =>
+          ['completed', 'received back'].includes(String(l.status || '').toLowerCase().trim())
+        ).length,
+        pending: lots.filter((l) => String(l.status || '').toLowerCase().trim() === 'pending').length,
       };
     })
-    .filter((p) => p.total > 0), [parties, scopedLots, reportingPartyEdits]);
+    .filter((p) => p.total > 0), [parties, scopedLots]);
 
   const topParties = useMemo(() => [...partyStats].sort((a, b) => b.value - a.value).slice(0, 3), [partyStats]);
 
@@ -496,13 +529,14 @@ export default function Dashboard() {
       const target = String(s).toLowerCase().trim();
       let count = 0;
       for (const [k, v] of Object.entries(lotStats.byStatus || {})) {
-        if (String(k).toLowerCase().trim() === target) {
+        const key = String(k).toLowerCase().trim();
+        if (key === target || (isParty && target === 'dispatched' && key === 'in progress')) {
           count += Number(v) || 0;
         }
       }
       return count;
     },
-    [lotStats.byStatus]
+    [lotStats.byStatus, isParty]
   );
 
   const LOT_FILTER_TABS = useMemo(
@@ -522,14 +556,20 @@ export default function Dashboard() {
     let list = scopedLots;
     if (recentLotsStatusFilter !== 'all') {
       const target = recentLotsStatusFilter.toLowerCase().trim();
-      list = scopedLots.filter((l) => String(l.status || '').toLowerCase().trim() === target);
+      list = scopedLots.filter((l) => {
+        const eff = effectiveLotStatus(l);
+        if (eff === target) return true;
+        if (isParty && target === 'dispatched' && eff === 'in progress') return true;
+        return false;
+      });
     }
-    return [...list].sort((a, b) =>
+    const sorted = [...list].sort((a, b) =>
       isParty
         ? comparePartyLedgerLots(a, b, partyEditsPool)
         : compareWorkspaceLots(a, b)
     );
-  }, [scopedLots, recentLotsStatusFilter, isParty, partyEditsPool]);
+    return pairLinkedLots(sorted);
+  }, [scopedLots, recentLotsStatusFilter, isParty, partyEditsPool, effectiveLotStatus]);
 
   const totalRecentPages = Math.max(1, Math.ceil(filteredRecentLots.length / recentLotsPageSize));
 
@@ -589,16 +629,6 @@ export default function Dashboard() {
     }
     return map;
   }, [scopedLots]);
-
-  const ownerNamesSet = useMemo(
-    () =>
-      new Set(
-        (businessOwners || [])
-          .map((o) => String(o?.name || '').trim().toLowerCase())
-          .filter(Boolean)
-      ),
-    [businessOwners]
-  );
 
   if (initialDataLoading) {
     return (
@@ -1320,23 +1350,41 @@ export default function Dashboard() {
                         </tr>
                       </thead>
                       <tbody>
-                        {[...billable]
-                          .sort(compareBillableLotsNewestFirst)
-                          .map((l) => (
-                            <tr key={l.id}>
-                              <td>
-                                <span style={{ fontWeight: 600 }}>{l.lotNo || l.lotNumber}</span> /{' '}
-                                {l.designNo}
-                              </td>
-                              <td style={{ color: 'var(--text-secondary)' }}>{l.partyName}</td>
-                              <td style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-                                {workspaceDisplayTitleForLot(l, businessOwners)}
-                              </td>
-                              <td style={{ textAlign: 'right', fontWeight: 600, color: 'var(--primary-light, #0369a1)', whiteSpace: 'nowrap' }}>
-                                {hideAmounts ? '****' : `₨${(Number(getBusinessBillAmount(l)) || 0).toLocaleString()}`}
-                              </td>
-                            </tr>
-                          ))}
+                        {pairLinkedLots([...billable].sort(compareBillableLotsNewestFirst))
+                          .map((l) => {
+                            const grossBill = Number(getBusinessBillAmount(l)) || 0;
+                            const unpaidAmt = l._unpaidBalance != null ? Number(l._unpaidBalance) : grossBill;
+                            const isPartial = unpaidAmt < grossBill;
+                            return (
+                              <tr key={l.id} className={`lot-tone-row lot-tone--billable${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : ''}`}>
+                                <td>
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <span style={{ fontWeight: 600 }}>{l.lotNo || l.lotNumber}</span>
+                                    <span>/ {l.designNo}</span>
+                                    <LotKindBadge lot={l} compact />
+                                  </div>
+                                </td>
+                                <td style={{ color: 'var(--text-secondary)' }}>{l.partyName}</td>
+                                <td style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+                                  {workspaceDisplayTitleForLot(l, businessOwners)}
+                                </td>
+                                <td style={{ textAlign: 'right', fontWeight: 600, color: 'var(--primary-light, #0369a1)', whiteSpace: 'nowrap' }}>
+                                  {hideAmounts ? (
+                                    '****'
+                                  ) : (
+                                    <>
+                                      {`₨${unpaidAmt.toLocaleString()}`}
+                                      {isPartial && (
+                                        <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--text-muted)' }}>
+                                          of ₨{grossBill.toLocaleString()}
+                                        </div>
+                                      )}
+                                    </>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
                       </tbody>
                     </table>
                   </div>
@@ -1626,10 +1674,13 @@ export default function Dashboard() {
                 {/* Mobile: stacked list */}
                 <div className="dash-recent-mobile">
                   <ul className="dash-recent-list">
-                    {paginatedRecentLots.map((l) => {
+                    {paginatedRecentLots.map((l, idx) => {
                       const lotNo = l.lotNo || l.lotNumber || '—';
                       const design = l.designNo || '—';
                       const piecesVal = l.pieces || l.quantity || 0;
+                      const effSt = isParty ? effectiveLotStatus(l) : l.status;
+                      const tone = lotStatusTone(effSt);
+                      const pairedChild = isPairedWithPrevious(paginatedRecentLots, idx);
                       const rawBusiness = workspaceDisplayTitleForLot(l, businessOwners, {
                         shortIdFallback: !isParty,
                         partyObj: currentPartyObj,
@@ -1642,7 +1693,7 @@ export default function Dashboard() {
                       return (
                         <li
                           key={l.id}
-                          className="dash-recent-item dash-recent-item-clickable"
+                          className={`dash-recent-item dash-recent-item-clickable lot-tone-card lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-card--dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
                           onClick={() => setSelectedLotDetail(l)}
                           role="button"
                           tabIndex={0}
@@ -1654,6 +1705,7 @@ export default function Dashboard() {
                           <div className="dash-recent-item-main">
                             <div className="dash-recent-item-title">
                               <span className="dash-recent-lot">{lotNo}</span>
+                              <LotKindBadge lot={l} compact />
                               <span className="dash-recent-sep">·</span>
                               <span className="dash-recent-design">{design}</span>
                               {piecesVal ? <span className="dash-recent-pcs">{piecesVal} pcs</span> : null}
@@ -1667,11 +1719,17 @@ export default function Dashboard() {
                               ) : null}
                               {business ? <span className="dash-recent-biz">{business}</span> : null}
                             </div>
+                            <LotAlertTags
+                              lot={l}
+                              withPartyStatus={isParty ? effSt : null}
+                              partyView={isParty}
+                              showMissingParty={!isParty}
+                            />
                           </div>
                           <div className="dash-recent-item-status">
                             <SafeStatusBadge
-                              status={lotStatusBadgeKey(l.status)}
-                              label={isParty ? partyFacingLotStatusLabel(l.status) : undefined}
+                              status={lotStatusBadgeKey(effSt)}
+                              label={isParty ? partyFacingLotStatusLabel(effSt) : undefined}
                             />
                             {lotDateStr !== '—' && (
                               <span className="dash-recent-date-sub">
@@ -1758,25 +1816,33 @@ export default function Dashboard() {
                       </tr>
                     </thead>
                     <tbody>
-                      {paginatedRecentLots.map((l) => (
+                      {paginatedRecentLots.map((l, idx) => {
+                        const effSt = isParty ? effectiveLotStatus(l) : l.status;
+                        const tone = lotStatusTone(effSt);
+                        const pairedChild = isPairedWithPrevious(paginatedRecentLots, idx);
+                        return (
                         <tr
                           key={l.id}
-                          className="dash-recent-row-clickable"
+                          className={`dash-recent-row-clickable lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
                           onClick={() => setSelectedLotDetail(l)}
                           title="Click to view lot details"
                         >
                           <td>
-                            <button
-                              type="button"
-                              className="dash-recent-lot-badge-link"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedLotDetail(l);
-                              }}
-                              title="View lot details"
-                            >
-                              {l.lotNo || l.lotNumber || '—'}
-                            </button>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="dash-recent-lot-badge-link"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedLotDetail(l);
+                                }}
+                                title="View lot details"
+                              >
+                                {l.lotNo || l.lotNumber || '—'}
+                              </button>
+                              <LotKindBadge lot={l} compact />
+                            </div>
+                            {pairedChild && <div className="lot-pair-note">↳ Linked to Main</div>}
                           </td>
                           <td style={{ fontWeight: 500 }}>{l.designNo || '—'}</td>
                           <td style={{ fontWeight: 600, color: 'var(--primary-light, #0ea5e9)', whiteSpace: 'nowrap' }}>
@@ -1812,12 +1878,19 @@ export default function Dashboard() {
                           </td>
                           <td>
                             <SafeStatusBadge
-                              status={lotStatusBadgeKey(l.status)}
-                              label={isParty ? partyFacingLotStatusLabel(l.status) : undefined}
+                              status={lotStatusBadgeKey(effSt)}
+                              label={isParty ? partyFacingLotStatusLabel(effSt) : undefined}
+                            />
+                            <LotAlertTags
+                              lot={l}
+                              withPartyStatus={isParty ? effSt : null}
+                              partyView={isParty}
+                              showMissingParty={!isParty}
                             />
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1898,7 +1971,7 @@ export default function Dashboard() {
             <span className="card-title">Recent Payments</span>
           </div>
           <div className="card-body dash-recent" style={{ padding: 0 }}>
-            {scopedPayments.length === 0 ? (
+            {nonTallyScopedPayments.length === 0 ? (
               <p className="dash-recent-empty">No payments recorded</p>
             ) : (
               <>
@@ -2128,11 +2201,25 @@ export default function Dashboard() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingBottom: 12, borderBottom: '1px solid var(--border)' }}>
               <div>
                 <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Status</span>
-                <div style={{ marginTop: 4 }}>
-                  <SafeStatusBadge
-                    status={lotStatusBadgeKey(selectedLotDetail.status)}
-                    label={isParty ? partyFacingLotStatusLabel(selectedLotDetail.status) : undefined}
-                  />
+                <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {(() => {
+                    const detailEff = isParty ? effectiveLotStatus(selectedLotDetail) : selectedLotDetail.status;
+                    return (
+                      <>
+                        <SafeStatusBadge
+                          status={lotStatusBadgeKey(detailEff)}
+                          label={isParty ? partyFacingLotStatusLabel(detailEff) : undefined}
+                        />
+                        <LotKindBadge lot={selectedLotDetail} compact />
+                        <LotAlertTags
+                          lot={selectedLotDetail}
+                          withPartyStatus={isParty ? detailEff : null}
+                          partyView={isParty}
+                          showMissingParty={!isParty}
+                        />
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
               <div style={{ textAlign: 'right' }}>

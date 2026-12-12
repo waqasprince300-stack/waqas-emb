@@ -144,7 +144,7 @@ export default function BusinessOwnerSwitcher({ compact = false }) {
             }}
           >
             <span className="ghausia-desktop-inline">Remove workspace</span>
-            <span className="ghausia-mobile-inline" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span className="ghausia-mobile-inline">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
                 <polyline points="3 6 5 6 21 6" />
                 <path d="M19 6l-1 14H6L5 6" />

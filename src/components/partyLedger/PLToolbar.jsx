@@ -8,6 +8,7 @@ import {
 } from '../../utils/partyFacingLabels';
 
 import { partyFacingStatusLabel } from '../../utils/ledgerStatusHelpers';
+import { LotStatusChips } from '../lots/LotVisuals';
 
 /**
  * PLToolbar — Renders tabs (Other/Completed), view mode toggle,
@@ -40,6 +41,7 @@ export default function PLToolbar({
   setCustomEnd,
   statusFilter,
   setStatusFilter,
+  statusChipOptions = [],
   componentFilter,
   setComponentFilter,
   isAdmin,
@@ -216,6 +218,14 @@ export default function PLToolbar({
           </select>
         )}
       </div>
+
+      {ledgerLotsTab === 'other' && statusChipOptions.length > 0 && (
+        <LotStatusChips
+          options={statusChipOptions}
+          value={statusFilter}
+          onChange={setStatusFilter}
+        />
+      )}
 
       {ledgerLotsTab === 'other' && statusFilter !== 'All' && (
         <div

@@ -935,6 +935,17 @@ class ApiService {
       body: JSON.stringify(subscription),
     });
   }
+
+  async unsubscribePushNotification(endpoint, authToken = '') {
+    const cleanEndpoint = String(endpoint || '').trim();
+    if (!cleanEndpoint) return { ok: true };
+    const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
+    return this.request('/notifications/unsubscribe', {
+      method: 'POST',
+      ...(headers ? { headers } : {}),
+      body: JSON.stringify({ endpoint: cleanEndpoint }),
+    });
+  }
 }
 
 export const apiService = new ApiService();

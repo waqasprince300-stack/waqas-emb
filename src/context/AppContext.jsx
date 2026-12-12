@@ -22,6 +22,10 @@ import {
 } from '../utils/lotNormalizer';
 import { toLocalYmd } from '../utils/dateFilters';
 import { clearOwnerBillsSessionCache } from '../utils/ownerBillCache';
+import { createRecentWriteRegistry } from '../utils/recentWrites';
+import { normalizeOwnerBillRow, billBelongsToWorkspace } from '../utils/ownerBillDefaults';
+
+const INITIAL_OWNER_BILLS = [];
 
 import { usePartiesData, INITIAL_PARTIES } from '../hooks/usePartiesData';
 import { useBusinessOwnersData } from '../hooks/useBusinessOwnersData';
@@ -92,7 +96,9 @@ export function AppProvider({ children }) {
     deleteParty,
     getPartyById,
     getPartyName,
-  } = usePartiesData();
+    reconcileServerParties,
+    resetRecentPartyWrites,
+  } = usePartiesData({ trackWrite });
 
   const {
     businessOwners,
@@ -122,7 +128,11 @@ export function AppProvider({ children }) {
     activeAnnouncement,
     setActiveAnnouncement,
     partyMotivation,
-  } = useNotificationsData({ isAuthenticated, userRole: user?.role });
+  } = useNotificationsData({
+    isAuthenticated,
+    userRole: user?.role,
+    userId: user?._id || user?.id || '',
+  });
 
   const {
     payments,
@@ -133,14 +143,34 @@ export function AppProvider({ children }) {
     addPayment,
     updatePayment,
     deletePayment,
+    reconcileServerPayments,
+    resetRecentPaymentWrites,
   } = usePaymentsData({ trackWrite, userRole: user?.role, activeBusinessOwnerId });
 
   // 4. Lots and Party Edits State (single superset stores; active workspace slices derived via useMemo)
   const [adminReportingLots, setAdminReportingLots] = useState(INITIAL_GHAUSIA);
   const [adminReportingPartyEdits, setAdminReportingPartyEdits] = useState(INITIAL_PARTY_EDITS);
+  const [adminReportingOwnerBills, setAdminReportingOwnerBills] = useState(INITIAL_OWNER_BILLS);
 
   const [partyCrossLots, setPartyCrossLots] = useState(INITIAL_GHAUSIA);
   const [partyCrossPartyEdits, setPartyCrossPartyEdits] = useState(INITIAL_PARTY_EDITS);
+
+  const adminReportingLotsRef = useRef(adminReportingLots);
+  adminReportingLotsRef.current = adminReportingLots;
+  const businessOwnersRef = useRef(businessOwners);
+  businessOwnersRef.current = businessOwners;
+
+  /** Recent local lot writes, re-applied over stale bootstrap snapshots (prevents old status/amount flashing). */
+  const recentLotWritesRef = useRef(null);
+  if (!recentLotWritesRef.current) recentLotWritesRef.current = createRecentWriteRegistry();
+  const reconcileServerLots = useCallback(
+    (list) => recentLotWritesRef.current.reconcile(list),
+    []
+  );
+
+  /** Recent local OwnerBill writes, re-applied over stale bootstrap snapshots. */
+  const recentOwnerBillWritesRef = useRef(null);
+  if (!recentOwnerBillWritesRef.current) recentOwnerBillWritesRef.current = createRecentWriteRegistry();
 
   const activeBusinessOwnerIdRef = useRef(activeBusinessOwnerId);
   activeBusinessOwnerIdRef.current = activeBusinessOwnerId;
@@ -196,38 +226,57 @@ export function AppProvider({ children }) {
   // Apply Payloads Helpers
   const applyReporting = useCallback((reporting) => {
     if (!reporting) return;
-    if (Array.isArray(reporting.lots)) setAdminReportingLots(reporting.lots.map(normalizeLotData));
-    if (Array.isArray(reporting.payments)) setAdminReportingPayments(reporting.payments);
+    if (Array.isArray(reporting.lots)) {
+      setAdminReportingLots(reconcileServerLots(reporting.lots.map(normalizeLotData)));
+    }
+    if (Array.isArray(reporting.payments)) {
+      setAdminReportingPayments(reconcileServerPayments(reporting.payments));
+    }
     if (Array.isArray(reporting.partyEdits)) {
       setAdminReportingPartyEdits((prev) => mergePartyEditsFromRemote(reporting.partyEdits, prev, { prune: true }));
     }
-  }, [setAdminReportingPayments]);
+    if (Array.isArray(reporting.ownerBills)) {
+      setAdminReportingOwnerBills(
+        recentOwnerBillWritesRef.current.reconcile(
+          reporting.ownerBills.map(normalizeOwnerBillRow)
+        )
+      );
+    }
+  }, [setAdminReportingPayments, reconcileServerLots, reconcileServerPayments]);
 
   const applyPartyCross = useCallback((cross) => {
     if (!cross) return;
-    if (Array.isArray(cross.lots)) setPartyCrossLots(cross.lots.map(normalizeLotData));
-    if (Array.isArray(cross.payments)) setPartyCrossPayments(cross.payments);
+    if (Array.isArray(cross.lots)) {
+      setPartyCrossLots(reconcileServerLots(cross.lots.map(normalizeLotData)));
+    }
+    if (Array.isArray(cross.payments)) {
+      setPartyCrossPayments(reconcileServerPayments(cross.payments));
+    }
     if (Array.isArray(cross.partyEdits)) {
       setPartyCrossPartyEdits((prev) => mergePartyEditsFromRemote(cross.partyEdits, prev, { prune: true }));
     }
-  }, [setPartyCrossPayments]);
+  }, [setPartyCrossPayments, reconcileServerLots, reconcileServerPayments]);
 
   const applyScopedFallback = useCallback((data) => {
     if (!data || data.reporting || data.partyCross) return;
     if (user?.role === 'admin') {
-      if (Array.isArray(data.ghausiaLots)) setAdminReportingLots(data.ghausiaLots.map(normalizeLotData));
-      if (Array.isArray(data.payments)) setAdminReportingPayments(data.payments);
+      if (Array.isArray(data.ghausiaLots)) {
+        setAdminReportingLots(reconcileServerLots(data.ghausiaLots.map(normalizeLotData)));
+      }
+      if (Array.isArray(data.payments)) setAdminReportingPayments(reconcileServerPayments(data.payments));
       if (Array.isArray(data.partyEdits)) {
         setAdminReportingPartyEdits((prev) => mergePartyEditsFromRemote(data.partyEdits, prev, { prune: true }));
       }
     } else if (user?.role === 'party') {
-      if (Array.isArray(data.ghausiaLots)) setPartyCrossLots(data.ghausiaLots.map(normalizeLotData));
-      if (Array.isArray(data.payments)) setPartyCrossPayments(data.payments);
+      if (Array.isArray(data.ghausiaLots)) {
+        setPartyCrossLots(reconcileServerLots(data.ghausiaLots.map(normalizeLotData)));
+      }
+      if (Array.isArray(data.payments)) setPartyCrossPayments(reconcileServerPayments(data.payments));
       if (Array.isArray(data.partyEdits)) {
         setPartyCrossPartyEdits((prev) => mergePartyEditsFromRemote(data.partyEdits, prev, { prune: true }));
       }
     }
-  }, [setAdminReportingPayments, setPartyCrossPayments, user?.role]);
+  }, [setAdminReportingPayments, setPartyCrossPayments, user?.role, reconcileServerLots, reconcileServerPayments]);
 
   // Receipts Helpers
   const mergeReceiptRows = useCallback((setter, rows) => {
@@ -426,7 +475,9 @@ export function AppProvider({ children }) {
       if (gen !== loadGenerationRef.current) return;
       if (pendingWritesRef.current > 0 || lastWriteAtRef.current > reqStart) return;
 
-      if (Array.isArray(full?.parties)) setParties(full.parties.map(normalizeParty));
+      if (Array.isArray(full?.parties)) {
+        setParties(reconcileServerParties(full.parties.map(normalizeParty)));
+      }
       if (isAdminUser) {
         if (Array.isArray(full?.businessOwners)) {
           setBusinessOwners(normalizeOwners(full.businessOwners));
@@ -456,6 +507,7 @@ export function AppProvider({ children }) {
     queryClient,
     setBusinessOwners,
     setParties,
+    reconcileServerParties,
     user?._id,
     user?.role,
   ]);
@@ -504,21 +556,32 @@ export function AppProvider({ children }) {
   const prevUserIdRef = useRef(null);
 
   useEffect(() => {
-    if (prevUserIdRef.current !== user?._id) {
-      hasLoadedOnceRef.current = false;
-      prevUserIdRef.current = user?._id || null;
-    }
-
     const clearAllData = () => {
+      queryClient.clear();
+      recentLotWritesRef.current?.clear();
+      recentOwnerBillWritesRef.current?.clear();
+      resetRecentPaymentWrites();
+      resetRecentPartyWrites();
+      clearOwnerBillsSessionCache();
       setParties(INITIAL_PARTIES);
       setAdminReportingLots(INITIAL_GHAUSIA);
       setAdminReportingPayments(INITIAL_PAYMENTS);
       setAdminReportingPartyEdits(INITIAL_PARTY_EDITS);
+      setAdminReportingOwnerBills(INITIAL_OWNER_BILLS);
       setPartyCrossLots(INITIAL_GHAUSIA);
       setPartyCrossPartyEdits(INITIAL_PARTY_EDITS);
       setPartyCrossPayments(INITIAL_PAYMENTS);
       setBusinessOwners([]);
     };
+
+    const currentUid = user?._id || user?.id || null;
+    if (prevUserIdRef.current !== currentUid) {
+      if (prevUserIdRef.current) {
+        clearAllData();
+      }
+      hasLoadedOnceRef.current = false;
+      prevUserIdRef.current = currentUid;
+    }
 
     const markLoaded = (didFullBootstrap = false) => {
       setInitialDataPhase('full');
@@ -578,7 +641,9 @@ export function AppProvider({ children }) {
 
         queryClient.setQueryData(fullBootstrapKey, full);
 
-        if (Array.isArray(full?.parties)) setParties(full.parties.map(normalizeParty));
+        if (Array.isArray(full?.parties)) {
+          setParties(reconcileServerParties(full.parties.map(normalizeParty)));
+        }
 
         if (isAdminUser) {
           const remoteOwners = normalizeOwners(full?.businessOwners);
@@ -641,10 +706,14 @@ export function AppProvider({ children }) {
     setActiveBusinessOwnerId,
     setBusinessOwners,
     setParties,
+    reconcileServerParties,
     setAdminReportingPayments,
     setPartyCrossPayments,
     setViewAllWorkspaces,
+    resetRecentPartyWrites,
+    resetRecentPaymentWrites,
     user?._id,
+    user?.id,
     user?.role,
   ]);
 
@@ -869,9 +938,10 @@ export function AppProvider({ children }) {
   ]);
 
   useEffect(() => {
+    // Sweep any stale pre-fix sessionStorage OwnerBill caches on app startup / auth transitions.
+    clearOwnerBillsSessionCache();
     if (!isAuthenticated) {
       disconnectRealtime();
-      clearOwnerBillsSessionCache();
     }
   }, [isAuthenticated]);
 
@@ -895,6 +965,9 @@ export function AppProvider({ children }) {
       setParties((arr) => arr.filter((p) => String(p.businessOwnerId ?? '') !== idStr));
       setAdminReportingPayments((arr) =>
         arr.filter((p) => String(p.businessOwnerId ?? '') !== idStr)
+      );
+      setAdminReportingOwnerBills((arr) =>
+        arr.filter((b) => String(b.businessOwnerId ?? '') !== idStr)
       );
       setAdminReportingPartyEdits((prev) => {
         if (removedLotIds.size === 0) return prev;
@@ -943,12 +1016,14 @@ export function AppProvider({ children }) {
       const response = await trackWrite(apiService.createGhausiaLot(lot, businessOwnerId));
       if (Array.isArray(response)) {
         const normArray = response.map(normalizeLotData);
+        recentLotWritesRef.current.recordUpsert(normArray);
         if (user?.role === 'admin') {
           setAdminReportingLots((arr) => [...arr, ...normArray]);
         }
         return normArray;
       } else {
         const created = normalizeLotData(response);
+        recentLotWritesRef.current.recordUpsert(created);
         if (user?.role === 'admin') {
           setAdminReportingLots((arr) => [...arr, created]);
         }
@@ -972,6 +1047,8 @@ export function AppProvider({ children }) {
       const deletedLinkedIdStr =
         !isArr && response?.deletedLinkedId ? String(response.deletedLinkedId) : null;
       const updatedLots = rawList.filter(Boolean).map(normalizeLotData);
+      recentLotWritesRef.current.recordUpsert(updatedLots);
+      if (deletedLinkedIdStr) recentLotWritesRef.current.recordDelete(deletedLinkedIdStr);
 
       const applyUpdates = (arr) => {
         let next = [...arr];
@@ -1070,6 +1147,10 @@ export function AppProvider({ children }) {
       const deletedLinkedIdStr = response && response.deletedLinkedId ? String(response.deletedLinkedId) : null;
       const updatedLinkedLotRaw = response && response.updatedLinkedLot ? response.updatedLinkedLot : null;
       const updatedLinkedLot = updatedLinkedLotRaw ? normalizeLotData(updatedLinkedLotRaw) : null;
+      recentLotWritesRef.current.recordDelete(
+        deletedLinkedIdStr ? [idStr, deletedLinkedIdStr] : [idStr]
+      );
+      if (updatedLinkedLot) recentLotWritesRef.current.recordUpsert(updatedLinkedLot);
 
       const applyUpdates = (arr) => {
         let next = arr.filter((x) => String(x.id) !== idStr);
@@ -1104,6 +1185,7 @@ export function AppProvider({ children }) {
     (raw) => {
       const normalized = normalizeLotData(raw);
       const idStr = String(normalized.id);
+      recentLotWritesRef.current.recordUpsert(normalized);
       const apply = (arr) =>
         arr.some((x) => String(x.id) === idStr)
           ? arr.map((x) => (String(x.id) === idStr ? normalized : x))
@@ -1146,64 +1228,74 @@ export function AppProvider({ children }) {
       if (k) exactKeysMap.set(k, b);
     }
 
-    const applyUpdates = (arr) =>
-      arr.map((lot) => {
-        const curLotId = String(lot.id || lot._id || '');
-        const lotBizId = String(lot.businessOwnerId?._id ?? lot.businessOwnerId ?? '').trim();
-        if (billBizId && lotBizId && billBizId !== lotBizId) {
-          return lot;
-        }
+    const nowIso = new Date().toISOString();
+    const mapLotForBilling = (lot) => {
+      const curLotId = String(lot.id || lot._id || '');
+      const lotBizId = String(lot.businessOwnerId?._id ?? lot.businessOwnerId ?? '').trim();
+      if (billBizId && lotBizId && billBizId !== lotBizId) {
+        return null;
+      }
 
-        const matchId = Boolean(curLotId && lotIdSet.has(curLotId));
-        const lotStatusLower = String(lot.status || '').toLowerCase().trim();
-        const isCombinedChildEligible =
-          lot.suitComponent === 'dupatta' &&
-          lot.linkedLotId &&
-          lotIdSet.has(String(lot.linkedLotId)) &&
-          (lot.ownerBillingChoice === 'combined' ||
-            (lot.ownerBillingChoice !== 'separate' && Number(lot.billAmount || 0) === 0)) &&
-          (['received back', 'completed'].includes(lotStatusLower) ||
-            (lotStatusLower === 'pending' && !String(lot.partyId || '').trim()));
-        const matchCombinedChild = isCombinedChildEligible;
-        const curKey = normalizeBilledBaseKey(
-          lot.lotNo || lot.lotNumber,
-          lot.suitComponent,
-          Boolean(lot.isRework)
-        );
-        const matchByKey = !lotIdSet.size && curKey && exactKeysMap.has(curKey);
+      const matchId = Boolean(curLotId && lotIdSet.has(curLotId));
+      const lotStatusLower = String(lot.status || '').toLowerCase().trim();
+      const isCombinedChildEligible =
+        lot.suitComponent === 'dupatta' &&
+        lot.linkedLotId &&
+        lotIdSet.has(String(lot.linkedLotId)) &&
+        (lot.ownerBillingChoice === 'combined' ||
+          (lot.ownerBillingChoice !== 'separate' && Number(lot.billAmount || 0) === 0)) &&
+        (['received back', 'completed'].includes(lotStatusLower) ||
+          (lotStatusLower === 'pending' && !String(lot.partyId || '').trim()));
+      const matchCombinedChild = isCombinedChildEligible;
+      const curKey = normalizeBilledBaseKey(
+        lot.lotNo || lot.lotNumber,
+        lot.suitComponent,
+        Boolean(lot.isRework)
+      );
+      const matchByKey = !lotIdSet.size && curKey && exactKeysMap.has(curKey);
 
-        if (matchId || matchCombinedChild || matchByKey) {
-          const matchBilled =
-            lotsBilled.find(
-              (l) => curLotId && String(l.lotId || l.id || l._id || '').trim() === curLotId
-            ) || (curKey ? exactKeysMap.get(curKey) : null);
+      if (matchId || matchCombinedChild || matchByKey) {
+        const matchBilled =
+          lotsBilled.find(
+            (l) => curLotId && String(l.lotId || l.id || l._id || '').trim() === curLotId
+          ) || (curKey ? exactKeysMap.get(curKey) : null);
 
-          const updated = {
-            ...lot,
-            status: 'completed',
-            ownerBillId: billInfo?.id || billInfo?._id || lot.ownerBillId,
-            billedInBillNo: billInfo?.billNo || lot.billedInBillNo,
-            billedInBookNo: billInfo?.bookNo || lot.billedInBookNo,
-            completionApprovedAt: lot.completionApprovedAt || new Date().toISOString(),
-            receivedBackDate: lot.receivedBackDate || toLocalYmd(),
-          };
+        const updated = {
+          ...lot,
+          status: 'completed',
+          ownerBillId: billInfo?.id || billInfo?._id || lot.ownerBillId,
+          billedInBillNo: billInfo?.billNo || lot.billedInBillNo,
+          billedInBookNo: billInfo?.bookNo || lot.billedInBookNo,
+          completionApprovedAt: lot.completionApprovedAt || nowIso,
+          receivedBackDate: lot.receivedBackDate || toLocalYmd(),
+          updatedAt: nowIso,
+        };
 
-          if (matchBilled && !matchCombinedChild) {
-            const r = Number(matchBilled.rate || 0);
-            const a = Number(matchBilled.amount || 0);
-            if (r > 0) updated.rate = r;
-            if (a > 0) {
-              updated.billAmount = a;
-              updated.totalAmount = a;
-            }
+        if (matchBilled && !matchCombinedChild) {
+          const r = Number(matchBilled.rate || 0);
+          const a = Number(matchBilled.amount || 0);
+          if (r > 0) updated.rate = r;
+          if (a > 0) {
+            updated.billAmount = a;
+            updated.totalAmount = a;
           }
-
-          return updated;
         }
-        return lot;
-      });
 
-    setAdminReportingLots(applyUpdates);
+        return updated;
+      }
+      return null;
+    };
+
+    const mutated = [];
+    for (const lot of adminReportingLotsRef.current || []) {
+      const nextLot = mapLotForBilling(lot);
+      if (nextLot) mutated.push(nextLot);
+    }
+    if (mutated.length > 0) {
+      recentLotWritesRef.current.recordUpsert(mutated);
+    }
+
+    setAdminReportingLots((arr) => arr.map((lot) => mapLotForBilling(lot) || lot));
   }, []);
 
   const revertLotsBilledLocally = useCallback((billId, billNo, bookNo, businessOwnerId, billLots = []) => {
@@ -1225,52 +1317,107 @@ export function AppProvider({ children }) {
       }
     }
 
-    const applyUpdates = (arr) =>
-      arr.map((lot) => {
-        const lid = String(lot.id || lot._id || '').trim();
-        const matchBillId = billId && String(lot.ownerBillId || '') === String(billId);
-        const lotBiz = String(lot.businessOwnerId?._id ?? lot.businessOwnerId ?? '').trim();
-        const sameBiz = !cleanBiz || lotBiz === cleanBiz;
-        const sameBook = !bookNo || String(lot.billedInBookNo || '') === String(bookNo);
-        const matchBillNo =
-          Boolean(billNo) &&
-          String(lot.billedInBillNo || '') === String(billNo) &&
-          sameBook &&
-          sameBiz;
-        if (matchBillId || matchBillNo) {
-          const prev = prevByLotId.get(lid);
-          const childPrev =
-            lot.suitComponent === 'dupatta' && lot.linkedLotId
-              ? prevChildStatusByMainId.get(String(lot.linkedLotId))
-              : null;
-          const restoredStatus = prev?.status || childPrev || 'received back';
-          const clearedOnRevert = ['pending', 'dispatched', 'in progress', 'rejected'].includes(
-            restoredStatus
-          );
-          return {
-            ...lot,
-            status: restoredStatus,
-            ownerBillId: null,
-            billedInBillNo: null,
-            billedInBookNo: null,
-            ...(prev?.rate != null ? { rate: prev.rate } : {}),
-            ...(prev?.billAmount != null
-              ? { billAmount: prev.billAmount, totalAmount: prev.billAmount }
-              : {}),
-            ...(clearedOnRevert
-              ? {
-                  completionApprovedAt: null,
-                  receivedBackDate: '',
-                  pendingReviewSubmittedAt: null,
-                  ...(restoredStatus === 'pending' ? { dispatchedAt: null, dispatchDate: '' } : {}),
-                }
-              : {}),
-          };
-        }
-        return lot;
-      });
+    const nowIso = new Date().toISOString();
+    const mapLotForRevert = (lot) => {
+      const lid = String(lot.id || lot._id || '').trim();
+      const matchBillId = billId && String(lot.ownerBillId || '') === String(billId);
+      const lotBiz = String(lot.businessOwnerId?._id ?? lot.businessOwnerId ?? '').trim();
+      const sameBiz = !cleanBiz || lotBiz === cleanBiz;
+      const sameBook = !bookNo || String(lot.billedInBookNo || '') === String(bookNo);
+      const matchBillNo =
+        Boolean(billNo) &&
+        String(lot.billedInBillNo || '') === String(billNo) &&
+        sameBook &&
+        sameBiz;
+      if (matchBillId || matchBillNo) {
+        const prev = prevByLotId.get(lid);
+        const childPrev =
+          lot.suitComponent === 'dupatta' && lot.linkedLotId
+            ? prevChildStatusByMainId.get(String(lot.linkedLotId))
+            : null;
+        const restoredStatus = prev?.status || childPrev || 'received back';
+        const clearedOnRevert = ['pending', 'dispatched', 'in progress', 'rejected'].includes(
+          restoredStatus
+        );
+        return {
+          ...lot,
+          status: restoredStatus,
+          ownerBillId: null,
+          billedInBillNo: null,
+          billedInBookNo: null,
+          updatedAt: nowIso,
+          ...(prev?.rate != null ? { rate: prev.rate } : {}),
+          ...(prev?.billAmount != null
+            ? { billAmount: prev.billAmount, totalAmount: prev.billAmount }
+            : {}),
+          ...(clearedOnRevert
+            ? {
+                completionApprovedAt: null,
+                receivedBackDate: '',
+                pendingReviewSubmittedAt: null,
+                ...(restoredStatus === 'pending' ? { dispatchedAt: null, dispatchDate: '' } : {}),
+              }
+            : {}),
+        };
+      }
+      return null;
+    };
 
-    setAdminReportingLots(applyUpdates);
+    const mutated = [];
+    for (const lot of adminReportingLotsRef.current || []) {
+      const nextLot = mapLotForRevert(lot);
+      if (nextLot) mutated.push(nextLot);
+    }
+    if (mutated.length > 0) {
+      recentLotWritesRef.current.recordUpsert(mutated);
+    }
+
+    setAdminReportingLots((arr) => arr.map((lot) => mapLotForRevert(lot) || lot));
+  }, []);
+
+  const applyOwnerBillSavedLocally = useCallback((rawBill) => {
+    if (!rawBill || typeof rawBill !== 'object') return null;
+    const normalized = normalizeOwnerBillRow({
+      ...rawBill,
+      updatedAt: rawBill.updatedAt || new Date().toISOString(),
+    });
+    const idStr = String(normalized.id || '').trim();
+    if (!idStr) return normalized;
+    recentOwnerBillWritesRef.current.recordUpsert(normalized);
+    setAdminReportingOwnerBills((arr) => {
+      const exists = arr.some((x) => String(x.id || x._id) === idStr);
+      return exists
+        ? arr.map((x) => (String(x.id || x._id) === idStr ? normalized : x))
+        : [normalized, ...arr];
+    });
+    return normalized;
+  }, []);
+
+  const applyOwnerBillDeletedLocally = useCallback((billId) => {
+    const idStr = String(billId || '').trim();
+    if (!idStr) return;
+    recentOwnerBillWritesRef.current.recordDelete(idStr);
+    setAdminReportingOwnerBills((arr) =>
+      arr.filter((x) => String(x.id || x._id) !== idStr)
+    );
+  }, []);
+
+  const replaceWorkspaceOwnerBills = useCallback((workspaceId, rawBills = []) => {
+    const targetBiz = String(workspaceId || '').trim();
+    if (!targetBiz || !Array.isArray(rawBills)) return;
+    const ownersList = businessOwnersRef.current || [];
+    const firstOwnerId = String(ownersList[0]?.id ?? ownersList[0]?._id ?? '').trim();
+    const isPrimary = !firstOwnerId || targetBiz === firstOwnerId;
+    const normalizedFresh = rawBills.map(normalizeOwnerBillRow);
+    setAdminReportingOwnerBills((arr) => {
+      const keptOthers = arr.filter(
+        (b) => !billBelongsToWorkspace(b, targetBiz, { isPrimary })
+      );
+      return recentOwnerBillWritesRef.current.reconcile([
+        ...normalizedFresh,
+        ...keptOthers,
+      ]);
+    });
   }, []);
 
   const approveLotCompletion = useCallback(
@@ -1364,6 +1511,8 @@ export function AppProvider({ children }) {
               : undefined;
         const normalizedEdit = {
           ...result,
+          updatedAt: result.updatedAt || new Date().toISOString(),
+          _localWriteAt: Date.now(),
           completeDate: result.completeDate ? normalizeDateString(result.completeDate) : '',
           allotDate: result.allotDate ? normalizeDateString(result.allotDate) : '',
           hasPartyVoiceNote:
@@ -1419,6 +1568,10 @@ export function AppProvider({ children }) {
   const reportingLots = user?.role === 'admin' ? adminReportingLots : ghausiaLots;
   const reportingPayments = user?.role === 'admin' ? adminReportingPayments : payments;
   const reportingPartyEdits = user?.role === 'admin' ? adminReportingPartyEdits : partyEdits;
+  const reportingOwnerBills = useMemo(
+    () => (user?.role === 'admin' ? adminReportingOwnerBills : INITIAL_OWNER_BILLS),
+    [user?.role, adminReportingOwnerBills]
+  );
 
   const statusContextValue = useMemo(
     () => ({
@@ -1479,6 +1632,10 @@ export function AppProvider({ children }) {
       reportingLots,
       reportingPayments,
       reportingPartyEdits,
+      reportingOwnerBills,
+      applyOwnerBillSavedLocally,
+      applyOwnerBillDeletedLocally,
+      replaceWorkspaceOwnerBills,
       partyCrossLots,
       partyCrossPartyEdits,
       partyCrossPayments,
@@ -1530,6 +1687,10 @@ export function AppProvider({ children }) {
       reportingLots,
       reportingPayments,
       reportingPartyEdits,
+      reportingOwnerBills,
+      applyOwnerBillSavedLocally,
+      applyOwnerBillDeletedLocally,
+      replaceWorkspaceOwnerBills,
       partyCrossLots,
       partyCrossPartyEdits,
       partyCrossPayments,

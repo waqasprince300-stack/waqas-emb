@@ -117,6 +117,23 @@ export const mergePartyEditsFromRemote = (remotePartyEdits, prev = {}, opts = {}
     const existing = prev[lotId];
     const existingUpdatedMs = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
     const remoteUpdatedMs = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+    // Protect recent local edits (< 30s) when an older bootstrap snapshot arrives right after a save.
+    const localWrittenRecently =
+      existing?._localWriteAt && Date.now() - Number(existing._localWriteAt) < 30_000;
+    const localUpdatedRecently =
+      Number.isFinite(existingUpdatedMs) &&
+      existingUpdatedMs > 0 &&
+      Date.now() - existingUpdatedMs < 30_000;
+    const localIsNewer =
+      Boolean(existing) &&
+      (localWrittenRecently || localUpdatedRecently) &&
+      Number.isFinite(existingUpdatedMs) &&
+      existingUpdatedMs > 0 &&
+      (!Number.isFinite(remoteUpdatedMs) || remoteUpdatedMs === 0 || existingUpdatedMs > remoteUpdatedMs);
+    if (localIsNewer) {
+      next[lotId] = existing;
+      return;
+    }
     // If another device updated this PartyEdit while cached media blobs weren't included in bootstrap,
     // clear stale hydrated media blobs so the next open/play fetches the latest version instead of serving stale audio/images.
     const remoteIsNewer =

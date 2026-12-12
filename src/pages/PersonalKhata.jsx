@@ -417,18 +417,35 @@ export default function PersonalKhata({ standalone = false } = {}) {
         let state = normalizeKhataState(remote);
         // Preserve anonymous device data if the server ledger for this account is empty
         const anonLocal = peekAnonymousKhataState();
-        if (
-          anonLocal &&
-          state.contacts.length === 0 &&
-          state.entries.length === 0
-        ) {
-          state = normalizeKhataState(anonLocal);
-          const compressedMerged = await compressState(state);
-          await apiService.savePersonalKhata(compressedMerged);
+        const hasAnonData = Boolean(
+          anonLocal && (anonLocal.contacts?.length > 0 || anonLocal.entries?.length > 0)
+        );
+        let shouldClearAnon = false;
+        if (hasAnonData && state.contacts.length === 0 && state.entries.length === 0) {
+          const decision = await Swal.fire({
+            icon: 'question',
+            title: 'Offline Khata data found on this device',
+            text: `This device has ${anonLocal.contacts?.length || 0} offline contact(s) and ${anonLocal.entries?.length || 0} entry(ies). Import them into your account or discard them?`,
+            showDenyButton: true,
+            showCancelButton: true,
+            confirmButtonText: 'Import to my account',
+            denyButtonText: 'Discard offline data',
+            cancelButtonText: 'Keep account empty',
+            confirmButtonColor: '#2563eb',
+          });
+          if (cancelled) return;
+          if (decision.isConfirmed) {
+            state = normalizeKhataState(anonLocal);
+            const compressedMerged = await compressState(state);
+            await apiService.savePersonalKhata(compressedMerged);
+            shouldClearAnon = true;
+          } else if (decision.isDenied) {
+            shouldClearAnon = true;
+          }
         }
         try {
           saveKhataState(state, khataStorageScope);
-          if (!anonLocal || (state.contacts.length > 0 || state.entries.length > 0)) {
+          if (shouldClearAnon) {
             localStorage.removeItem('ghausia_personal_khata_v1');
             localStorage.removeItem('ghausia_personal_khata_v2');
           }

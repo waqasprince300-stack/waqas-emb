@@ -10,6 +10,8 @@ import {
 } from '../../utils/partyFacingLabels';
 
 import { partyFacingStatusLabel, adminLotNotDispatched } from '../../utils/ledgerStatusHelpers';
+import { lotStatusTone, lotKind, isPairedWithPrevious } from '../../utils/lotStatusVisuals';
+import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
 
 /**
  * PLMobileCards — Renders the card-list view for mobile Party Ledger.
@@ -46,17 +48,19 @@ export default function PLMobileCards({
       {filtered.length === 0 ? (
         <EmptyState message={isParty ? 'No lots found' : 'No assigned lots found'} />
       ) : (
-        paginatedLots.map((l) => {
+        paginatedLots.map((l, idx) => {
           const pe = ledgerPartyEdits[l.id] || {};
           const displayStatus = getDisplayStatus(l);
           const partyBillOnly = getPartyLedgerBillDisplay(pe);
           const displayComplete = getDisplayCompleteDate(l, pe);
+          const tone = lotStatusTone(displayStatus);
+          const pairedMain = isPairedWithPrevious(paginatedLots, idx) ? paginatedLots[idx - 1] : null;
 
           return (
             <div
               key={`pl-mob-${l.id}`}
               data-pl-lot-id={l.id}
-              className="party-ledger-mobile-card modern-lot-card stagger-item"
+              className={`party-ledger-mobile-card modern-lot-card stagger-item lot-tone-card lot-tone--${tone}${lotKind(l) === 'dupatta' ? ' lot-card--dupatta' : ''}`}
               style={
                 String(highlightLotId) === String(l.id)
                   ? { background: 'var(--warning-bg, #fef3c7)', outline: '2px solid var(--warning, #f59e0b)' }
@@ -64,18 +68,20 @@ export default function PLMobileCards({
               }
             >
               <div className="pl-mob-header">
-                <div>
-                  <span className="pl-mob-lot-no">Lot #{l.lotNo || l.lotNumber}</span>
-                  {l.designNo ? <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary, #475569)' }}> &middot; Design #{l.designNo}</span> : null}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span className="pl-mob-lot-no">Lot #{l.lotNo || l.lotNumber}</span>
+                    <LotKindBadge lot={l} />
+                  </div>
+                  {l.designNo ? <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary, #475569)' }}>Design #{l.designNo}</span> : null}
+                  {pairedMain && (
+                    <span className="lot-pair-note">↳ Lot #{pairedMain.lotNo || pairedMain.lotNumber} ka dupatta</span>
+                  )}
                 </div>
                 <div>
-                  {displayStatus === 'Completed' ? (
-                    <span className="badge-completed">Completed</span>
-                  ) : displayStatus === 'Pending review' ? (
-                    <span className="badge-review">{partyFacingStatusLabel('Pending review', isParty)}</span>
-                  ) : (
-                    <span className="badge-status">{partyFacingStatusLabel(displayStatus, isParty)}</span>
-                  )}
+                  <span className={`lot-tone-pill lot-tone--${tone}`}>
+                    {displayStatus === 'Completed' ? 'Completed' : partyFacingStatusLabel(displayStatus, isParty)}
+                  </span>
                 </div>
               </div>
 
@@ -85,6 +91,7 @@ export default function PLMobileCards({
                   <span className="info-chip">Col: {l.colors || 0}</span>
                   <span className="info-chip">Pcs: {l.pieces || 0}</span>
                 </div>
+                <LotAlertTags lot={l} withPartyStatus={displayStatus} partyView={isParty} showMissingParty={false} />
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                   <div className="pl-mob-info">
@@ -224,7 +231,7 @@ export default function PLMobileCards({
               {displayStatus !== 'Completed' && displayStatus !== 'Pending review' && !(displayStatus === 'Pending' && isParty) && (
                 <div className="pl-mob-footer" style={{ justifyContent: 'flex-end' }}>
                   <select
-                    className="form-select"
+                    className={`form-select lot-tone-select lot-tone--${tone}`}
                     style={{ padding: '6px 10px', borderRadius: 6, width: '100%', maxWidth: '100%', textAlign: 'center' }}
                     value={displayStatus === 'Rejected' ? 'Rejected' : displayStatus}
                     onChange={(e) => handleRowStatusChange(l, e.target.value)}

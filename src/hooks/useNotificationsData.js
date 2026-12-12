@@ -25,7 +25,7 @@ export function matchesNotificationContext(n, { category, type, types, lotId } =
   return false;
 }
 
-export function useNotificationsData({ isAuthenticated, userRole }) {
+export function useNotificationsData({ isAuthenticated, userRole, userId = '' }) {
   const [notifications, setNotifications] = useState([]);
   const notificationsRef = useRef([]);
   notificationsRef.current = notifications;
@@ -47,7 +47,7 @@ export function useNotificationsData({ isAuthenticated, userRole }) {
       hasFetchedOnceRef.current = true;
       setNotifications(Array.isArray(list) ? list : []);
       setNotificationUnreadCount(Number(countRes?.count) || 0);
-      
+
       if (Array.isArray(broadcasts) && broadcasts.length > 0) {
         setActiveAnnouncement(broadcasts[0]);
       } else {
@@ -132,11 +132,13 @@ export function useNotificationsData({ isAuthenticated, userRole }) {
   const clearPendingLotNotice = useCallback(() => setPendingLotNotice(null), []);
 
   useEffect(() => {
+    hasFetchedOnceRef.current = false;
+    setNotifications([]);
+    setNotificationUnreadCount(0);
+    setPendingLotNotice(null);
+    setActiveAnnouncement(null);
+    setPartyMotivation(null);
     if (!isAuthenticated || (userRole !== 'admin' && userRole !== 'party')) {
-      hasFetchedOnceRef.current = false;
-      setNotifications([]);
-      setNotificationUnreadCount(0);
-      setPartyMotivation(null);
       return undefined;
     }
     void refreshNotifications();
@@ -144,7 +146,7 @@ export function useNotificationsData({ isAuthenticated, userRole }) {
       void refreshPartyMotivation();
     }
     return undefined;
-  }, [isAuthenticated, userRole, refreshNotifications, refreshPartyMotivation]);
+  }, [isAuthenticated, userRole, userId, refreshNotifications, refreshPartyMotivation]);
 
   return {
     notifications,

@@ -1,6 +1,18 @@
-const STORAGE_KEY = 'waqas_emb_lot_field_memory_v1';
+const BASE_STORAGE_KEY = 'waqas_emb_lot_field_memory_v1';
+const AUTH_SESSION_KEY = 'waqas_emb_auth_session';
 const MAX_PER_FIELD = 40;
 const MAX_SUGGESTIONS = 8;
+
+function getScopedStorageKey() {
+  try {
+    const raw = localStorage.getItem(AUTH_SESSION_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const uid = String(parsed?.user?._id || parsed?.user?.id || '').trim();
+    return uid ? `${BASE_STORAGE_KEY}:${uid}` : `${BASE_STORAGE_KEY}:anon`;
+  } catch {
+    return `${BASE_STORAGE_KEY}:anon`;
+  }
+}
 
 export const BASE_MACHINE_HEADS = [24, 28, 30];
 export const FALLBACK_DEFAULT_HEAD = 28;
@@ -25,7 +37,7 @@ const EMPTY = () => ({
 
 function readRaw() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getScopedStorageKey());
     if (!raw) return EMPTY();
     const parsed = JSON.parse(raw);
     return {
@@ -41,7 +53,7 @@ function readRaw() {
 
 function writeRaw(data) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(getScopedStorageKey(), JSON.stringify(data));
   } catch {
     /* quota */
   }

@@ -5,15 +5,19 @@ import { formatDisplayDate } from '../../utils/dateFilters';
 import { getBusinessBillAmount } from '../../utils/partyBillPrivacy';
 import { formatLakhCrore } from '../../utils/numberToWords';
 import { workspaceDisplayTitleForLot } from '../../utils/businessWorkspace';
+import { LotKindBadge } from '../lots/LotVisuals';
+import { isPairedWithPrevious, pairLinkedLots } from '../../utils/lotStatusVisuals';
 
 export default function BillableSection({
   billable,
   billableTotal,
   viewAllWorkspaces = false,
+  activeBusinessOwnerId = '',
   businessOwners = [],
   billableWorkspaceSummaries = [],
   billableWorkspaceFilter = 'all',
   setBillableWorkspaceFilter = null,
+  onSelectWorkspacePill = null,
   activeBillBtnLabel = '',
   activeHistoryBtnLabel = '',
   billableCollapsed,
@@ -73,7 +77,7 @@ export default function BillableSection({
     ) : null;
 
   return (
-    <div ref={sectionTopRef} className="card" style={{ marginBottom: 22 }}>
+    <div ref={sectionTopRef} className="card billable-section-card">
       <div className="card-header billable-card-header">
         <div className="billable-header-info">
           <div className="billable-title-top">
@@ -139,28 +143,41 @@ export default function BillableSection({
           {renderToggleBtn('billable-toggle-desktop')}
         </div>
       </div>
-      {viewAllWorkspaces && billableWorkspaceSummaries.length > 1 && setBillableWorkspaceFilter && (
+      {billableWorkspaceSummaries.length > 1 && (setBillableWorkspaceFilter || onSelectWorkspacePill) && (
         <div
           className={`billable-ws-bar${billable.length === 0 || billableCollapsed ? ' billable-ws-bar--flush' : ''}`}
         >
           <span className="billable-ws-bar-label">Workspaces:</span>
-          <div className="billable-ws-pills">
+          <div className="billable-ws-pills hide-scrollbar">
             <button
               type="button"
-              className={`billable-ws-pill${billableWorkspaceFilter === 'all' ? ' billable-ws-pill--active' : ''}`}
-              onClick={() => setBillableWorkspaceFilter('all')}
+              className={`billable-ws-pill${
+                viewAllWorkspaces && billableWorkspaceFilter === 'all' ? ' billable-ws-pill--active' : ''
+              }`}
+              onClick={() => {
+                if (onSelectWorkspacePill) onSelectWorkspacePill('all');
+                else setBillableWorkspaceFilter?.('all');
+              }}
             >
               All ({allWorkspacesCount} · {allTotalLabel})
             </button>
             {billableWorkspaceSummaries.map((ws) => {
-              const isActive = String(billableWorkspaceFilter) === String(ws.oid);
+              const isActive = viewAllWorkspaces
+                ? String(billableWorkspaceFilter) === String(ws.oid)
+                : String(activeBusinessOwnerId || '') === String(ws.oid);
               const hasLots = ws.count > 0;
               return (
                 <button
                   key={ws.oid}
                   type="button"
                   className={`billable-ws-pill${isActive ? ' billable-ws-pill--active' : ''}${!hasLots && !isActive ? ' billable-ws-pill--zero' : ''}`}
-                  onClick={() => setBillableWorkspaceFilter(isActive ? 'all' : ws.oid)}
+                  onClick={() => {
+                    if (onSelectWorkspacePill) {
+                      onSelectWorkspacePill(ws.oid, isActive);
+                    } else {
+                      setBillableWorkspaceFilter?.(isActive ? 'all' : ws.oid);
+                    }
+                  }}
                 >
                   {ws.name} ({ws.count}
                   {hasLots
@@ -174,7 +191,7 @@ export default function BillableSection({
         </div>
       )}
       {billable.length > 0 && !billableCollapsed && (
-        <div style={{ padding: '12px 16px' }}>
+        <div className="billable-list-body">
           <div
             style={{
               display: 'flex',
@@ -214,8 +231,11 @@ export default function BillableSection({
           ) : (
             <>
               <div style={{ marginTop: 8 }}>
-                {billablePageItems.map((l) => {
+                {(() => {
+                  const displayBillableItems = pairLinkedLots(billablePageItems);
+                  return displayBillableItems.map((l, bIdx) => {
                   const isHighlighted = highlightedBillableLotId === l.id;
+                  const pairedChild = isPairedWithPrevious(displayBillableItems, bIdx);
                   const totalPieces = Number(l.pieces != null && l.pieces !== '' ? l.pieces : (l.quantity || 0));
                   const billAmt = getBusinessBillAmount(l) || Number(l.billAmount || 0);
                   let perPieceRate = 0;
@@ -241,7 +261,7 @@ export default function BillableSection({
                           setDateRange('all');
                         }
                       }}
-                      className="billable-row"
+                      className={`billable-row lot-tone-card lot-tone--billable${l.suitComponent === 'dupatta' ? ' lot-card--dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -257,7 +277,7 @@ export default function BillableSection({
                       }}
                     >
                     <div className="billable-row-title" style={{ display: 'flex', alignItems: 'center', gap: '8px 12px', flexWrap: 'wrap', flex: '1 1 auto', minWidth: 0, color: 'var(--text-primary)' }}>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%', flexWrap: 'wrap' }}>
                         <strong style={{ fontSize: 13, color: 'var(--text-primary)' }}>
                           {(l.lotNumber || l.lotNo) ? (
                             `${l.lotNumber || l.lotNo} / ${l.designNo || '—'}`
@@ -268,6 +288,7 @@ export default function BillableSection({
                             </>
                           )}
                         </strong>
+                        <LotKindBadge lot={l} compact />
                         <span style={{ color: 'var(--text-muted, #71717a)' }}>—</span>
                         <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
                           {l.partyName || '—'}
@@ -516,7 +537,8 @@ export default function BillableSection({
                   </div>
                 </div>
                   );
-                })}
+                });
+                })()}
               </div>
 
                 {billablePageCount > 1 && (

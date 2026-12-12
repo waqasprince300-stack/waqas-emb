@@ -1,9 +1,12 @@
 import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
+import Swal from 'sweetalert2';
 import { useApp } from '../context/AppContext';
 import { Modal, FormGroup, SearchBar, EmptyState, ConfirmDialog, HighlightText, PaginationFooter } from '../components/UI';
 import { apiService } from '../services/api';
 import Loader from '../components/Loader';
 import LoaderDashboard from '../components/LoaderDashboard';
+import { LotKindBadge } from '../components/lots/LotVisuals';
+import { lotStatusTone } from '../utils/lotStatusVisuals';
 import {
   DateRangeSelect,
   isWithinDateRange,
@@ -909,31 +912,53 @@ export default function Parties() {
             }
           }}
           onPermanentDeleteParty={async (party) => {
-            if (!window.confirm(`Permanently delete party "${party.name.replace(/ \(Deleted \d+\)$/, '')}"? This action cannot be undone.`)) return;
+            const cleanName = party.name.replace(/ \(Deleted \d+\)$/, '');
+            const res = await Swal.fire({
+              icon: 'warning',
+              title: 'Permanently delete party?',
+              text: `Permanently delete party "${cleanName}"? This action cannot be undone.`,
+              showCancelButton: true,
+              confirmButtonText: 'Delete Forever',
+              confirmButtonColor: '#dc2626',
+            });
+            if (!res.isConfirmed) return;
             try {
               await apiService.deletePermanentParty(party._id);
               setTrashedParties(prev => prev.filter(p => String(p._id) !== String(party._id)));
+              await refreshData({ force: true });
+              Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Party permanently deleted', timer: 2200, showConfirmButton: false });
             } catch (err) {
-              window.alert(err.message || 'Failed to delete party');
+              Swal.fire({ icon: 'error', title: 'Delete failed', text: err.message || 'Failed to delete party' });
             }
           }}
           onRestoreOwner={async (id) => {
             try {
               await apiService.restoreBusinessOwner(id);
               setTrashedOwners(prev => prev.filter(o => String(o._id) !== String(id)));
-              refreshData({ force: true });
+              await refreshData({ force: true });
               setActiveTab('active');
             } catch (err) {
-              window.alert(err.message || 'Failed to restore workspace');
+              Swal.fire({ icon: 'error', title: 'Restore failed', text: err.message || 'Failed to restore workspace' });
             }
           }}
           onPermanentDeleteOwner={async (owner) => {
-            if (!window.confirm(`Permanently delete workspace "${owner.name.replace(/ \(Deleted \d+\)$/, '')}" and ALL its data? This action cannot be undone.`)) return;
+            const cleanName = owner.name.replace(/ \(Deleted \d+\)$/, '');
+            const res = await Swal.fire({
+              icon: 'warning',
+              title: 'Permanently delete workspace?',
+              text: `Permanently delete workspace "${cleanName}" and ALL its data? This action cannot be undone.`,
+              showCancelButton: true,
+              confirmButtonText: 'Delete Forever',
+              confirmButtonColor: '#dc2626',
+            });
+            if (!res.isConfirmed) return;
             try {
               await apiService.deletePermanentBusinessOwner(owner._id, { force: true });
               setTrashedOwners(prev => prev.filter(o => String(o._id) !== String(owner._id)));
+              await refreshData({ force: true });
+              Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Workspace permanently deleted', timer: 2200, showConfirmButton: false });
             } catch (err) {
-              window.alert(err.message || 'Failed to delete workspace');
+              Swal.fire({ icon: 'error', title: 'Delete failed', text: err.message || 'Failed to delete workspace' });
             }
           }}
         />
@@ -1314,7 +1339,15 @@ export default function Parties() {
               const partyPayments = rangedPayments.filter((p) =>
                 paymentMatchesParty(p, transactionParty, getPartyName)
               );
-              const partyLots = rangedLots.filter((l) => String(l.partyId ?? '') === pid);
+              const partyNameLower = String(transactionParty.name || '').trim().toLowerCase();
+              const partyLots = rangedLots.filter((l) => {
+                const lPid = String(l.partyId ?? '').trim();
+                if (lPid) return lPid === pid;
+                return (
+                  Boolean(partyNameLower) &&
+                  String(l.partyName || '').trim().toLowerCase() === partyNameLower
+                );
+              });
 
               const raw = [];
 
@@ -1642,9 +1675,23 @@ export default function Parties() {
                                   color: 'var(--text-muted)',
                                   marginTop: 4,
                                   lineHeight: 1.35,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  flexWrap: 'wrap',
+                                  gap: 6,
                                 }}
                               >
-                                {subtitle}
+                                {t.kind === 'lot' ? (
+                                  <>
+                                    <span>Lot {t.lotNo || '—'} / {t.designNo || '—'}</span>
+                                    <LotKindBadge lot={t.lot} compact />
+                                    <span className={`lot-tone-pill lot-tone--${lotStatusTone(t.status)}`}>
+                                      {t.status || '—'}
+                                    </span>
+                                  </>
+                                ) : (
+                                  subtitle
+                                )}
                               </div>
                               <div className="party-ledger-bal-pill">
                                 Bal. {formatMoney(t.balanceAfter)}
@@ -1708,7 +1755,19 @@ export default function Parties() {
                               </div>
                             </div>
 
-                            <div className="party-ledger-mob-subtitle">{subtitle}</div>
+                            <div className="party-ledger-mob-subtitle" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                              {t.kind === 'lot' ? (
+                                <>
+                                  <span>Lot {t.lotNo || '—'} / {t.designNo || '—'}</span>
+                                  <LotKindBadge lot={t.lot} compact />
+                                  <span className={`lot-tone-pill lot-tone--${lotStatusTone(t.status)}`}>
+                                    {t.status || '—'}
+                                  </span>
+                                </>
+                              ) : (
+                                subtitle
+                              )}
+                            </div>
 
                             <div className="party-ledger-mob-bottom">
                               <span className="party-ledger-bal-pill">

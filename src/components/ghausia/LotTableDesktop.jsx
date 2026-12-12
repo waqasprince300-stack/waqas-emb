@@ -6,6 +6,8 @@ import { VoiceNotePlayerPill } from '../voice/VoiceNoteControl';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { workspaceDisplayTitleForLot } from '../../utils/businessWorkspace';
 import { STATUS_OPTIONS } from '../../utils/ghausiaHelpers';
+import { lotStatusTone, isPairedWithPrevious } from '../../utils/lotStatusVisuals';
+import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
 
 export default function LotTableDesktop({
   filtered,
@@ -106,17 +108,19 @@ export default function LotTableDesktop({
                 </td>
               </tr>
             ) : (
-              paginatedLots.map((l) => (
-                <tr key={l.id} className={`stagger-item ${l.suitComponent === 'dupatta' ? 'lot-row-dupatta' : l.suitComponent === 'main' && l.suitType === '3-piece' ? 'lot-row-main' : ''}`}>
+              paginatedLots.map((l, idx) => {
+                const tone = lotTableTab === 'completed' ? 'completed' : lotStatusTone(l.status);
+                const pairedChild = isPairedWithPrevious(paginatedLots, idx);
+                return (
+                <tr
+                  key={l.id}
+                  className={`stagger-item lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : l.suitComponent === 'main' && l.suitType === '3-piece' ? ' lot-row-main' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
+                >
                   <td style={{ fontWeight: 700, color: 'var(--primary, #1e40af)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                      {pairedChild && <span className="lot-pair-note" title="Upar wale main lot ka dupatta">↳</span>}
                       {l.lotNumber ? <HighlightText text={l.lotNumber} query={search} /> : <span style={{ color: 'var(--text-muted, #94a3b8)', fontStyle: 'italic', fontWeight: 500 }}>(No Lot)</span>}
-                      {l.suitComponent === 'dupatta' && (
-                        <button type="button" onClick={() => openEdit(l)} style={{ fontSize: 11, fontWeight: 700, padding: '2px 6px', background: 'var(--primary-bg, #fdf4ff)', color: 'var(--primary, #a21caf)', border: '1px solid var(--border, #f5d0fe)', borderRadius: 4, cursor: 'pointer', whiteSpace: 'nowrap' }}>Dupatta</button>
-                      )}
-                      {l.suitComponent === 'main' && l.suitType === '3-piece' && (
-                        <button type="button" onClick={() => openEdit(l)} style={{ fontSize: 11, fontWeight: 700, padding: '2px 6px', background: 'var(--primary-bg, #eff6ff)', color: 'var(--primary, #1d4ed8)', border: '1px solid var(--border, #bfdbfe)', borderRadius: 4, cursor: 'pointer', whiteSpace: 'nowrap' }}>Main Lot</button>
-                      )}
+                      <LotKindBadge lot={l} compact onClick={() => openEdit(l)} />
                       {l.isRework && (
                         <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 6px', background: 'var(--primary-bg, #fffbeb)', color: 'var(--primary, #b45309)', border: '1px solid var(--border, #fde68a)', borderRadius: 4, whiteSpace: 'nowrap' }}>Rework</span>
                       )}
@@ -299,9 +303,11 @@ export default function LotTableDesktop({
                           options={STATUS_OPTIONS}
                           disabled={completionPersistingLotId === l.id || inlineSummaryBusy}
                           onChange={(next) => setLotStatus(l, next)}
+                          className={`lot-tone-select lot-tone--${tone}`}
                           wrapStyle={{ width: '100%', minWidth: 0, maxWidth: '100%' }}
                           style={{ width: '100%', minWidth: 0, fontSize: 12.5 }}
                         />
+                        <LotAlertTags lot={l} />
                         {l.dispatchDate && l.status !== 'pending' && (
                           <div
                             style={{
@@ -371,7 +377,8 @@ export default function LotTableDesktop({
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

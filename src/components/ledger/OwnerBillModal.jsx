@@ -2,12 +2,15 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Swal from 'sweetalert2';
 import apiService from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { useApp } from '../../context/AppContext';
 import Loader from '../Loader';
 import { Modal } from '../UI';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { formatLakhCrore } from '../../utils/numberToWords';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
 import { downloadOwnerBillPdf } from '../../utils/ownerBillPdf';
+import { LotKindBadge } from '../lots/LotVisuals';
+import { lotStatusTone, adminStatusShortLabel, pairLinkedLots } from '../../utils/lotStatusVisuals';
 
 /**
  * OwnerBillModal (Sleek, High-Contrast & Professional Design)
@@ -182,6 +185,7 @@ export default function OwnerBillModal({
   onSaved,
 }) {
   const { user, updateBillHeader } = useAuth();
+  const { applyOwnerBillSavedLocally, replaceWorkspaceOwnerBills } = useApp();
   const isEditing = Boolean(existingBill);
 
   const defaultBillHeader = useMemo(() => {
@@ -394,6 +398,9 @@ export default function OwnerBillModal({
         const res = await apiService.getOwnerBills(ownerId);
         if (!isMounted) return;
         defaultsLoadedRef.current = true;
+        if (Array.isArray(res?.bills)) {
+          replaceWorkspaceOwnerBills?.(ownerId, res.bills);
+        }
 
         // Save settledPaymentIds so picker marks payments already used in OTHER bills
         const next = res?.nextDefaults || {};
@@ -446,7 +453,7 @@ export default function OwnerBillModal({
     return () => {
       isMounted = false;
     };
-  }, [isEditing, existingBill, ownerId, initialPreviousBalance]);
+  }, [isEditing, existingBill, ownerId, initialPreviousBalance, replaceWorkspaceOwnerBills]);
 
   // Unbilled payments available for this owner (Online & Cash; hides pre-Bill-#1 settled history & non-owner party refunds)
   const eligibleOwnerReceivedPayments = useMemo(() => {
@@ -811,6 +818,15 @@ export default function OwnerBillModal({
         savedResult = await apiService.createOwnerBill(payload, ownerId);
       }
       clearOwnerBillsSessionCache(ownerId);
+      const savedBillObj = savedResult?.bill || (savedResult && (savedResult.id || savedResult._id) ? savedResult : null);
+      if (savedBillObj) {
+        applyOwnerBillSavedLocally?.({ ...savedBillObj, businessOwnerId: savedBillObj.businessOwnerId || ownerId });
+      }
+      if (Array.isArray(savedResult?.cascadedBillNos) && savedResult.cascadedBillNos.length > 0) {
+        apiService.getOwnerBills(ownerId).then((res) => {
+          if (Array.isArray(res?.bills)) replaceWorkspaceOwnerBills?.(ownerId, res.bills);
+        }).catch(() => {});
+      }
 
       const billedCandidateLotsCount = validLots.filter((l) => Boolean(l.lotId)).length;
       const remainingCount = Math.max(0, billableCandidateCount - billedCandidateLotsCount);
@@ -3702,6 +3718,7 @@ function LotPickerModal({
 }) {
   const [selectedIds, setSelectedIds] = useState(new Set(currentlySelectedLotIds));
   const [search, setSearch] = useState('');
+  const [kindFilter, setKindFilter] = useState('all');
   const [showDirectCompleted, setShowDirectCompleted] = useState(false);
   const maxSelectable = Math.max(0, STANDARD_BILL_LOTS_LIMIT - Number(manualLotsCount || 0));
 
@@ -3723,13 +3740,21 @@ function LotPickerModal({
   }, [availableLots, currentlySelectedLotIds, existingBillId, showDirectCompleted]);
 
   const filtered = useMemo(() => {
-    if (!search.trim()) return unbilledLots;
-    const q = search.toLowerCase();
-    return unbilledLots.filter((l) =>
-      String(l.lotNumber || l.lotNo || '').toLowerCase().includes(q) ||
-      String(l.designNo || '').toLowerCase().includes(q)
-    );
-  }, [unbilledLots, search]);
+    let list = unbilledLots;
+    if (kindFilter === 'dupatta') {
+      list = list.filter((l) => l.suitComponent === 'dupatta');
+    } else if (kindFilter === 'main') {
+      list = list.filter((l) => l.suitComponent !== 'dupatta');
+    }
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      list = list.filter((l) =>
+        String(l.lotNumber || l.lotNo || '').toLowerCase().includes(q) ||
+        String(l.designNo || '').toLowerCase().includes(q)
+      );
+    }
+    return pairLinkedLots(list);
+  }, [unbilledLots, search, kindFilter]);
 
   const toggle = (id) => {
     setSelectedIds((prev) => {
@@ -3828,6 +3853,23 @@ function LotPickerModal({
           </div>
         </div>
 
+        <div className="lot-status-chips hide-scrollbar" style={{ padding: '2px 0' }}>
+          {[
+            { value: 'all', label: `All (${unbilledLots.length})` },
+            { value: 'main', label: `Main / Single (${unbilledLots.filter((x) => x.suitComponent !== 'dupatta').length})` },
+            { value: 'dupatta', label: `Dupatta (${unbilledLots.filter((x) => x.suitComponent === 'dupatta').length})` },
+          ].map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              className={`lot-status-chip lot-tone--all${kindFilter === opt.value ? ' is-active' : ''}`}
+              onClick={() => setKindFilter(opt.value)}
+            >
+              <span>{opt.label}</span>
+            </button>
+          ))}
+        </div>
+
         {directCompletedCount > 0 && (
           <div
             style={{
@@ -3880,6 +3922,7 @@ function LotPickerModal({
                 <div
                   key={id}
                   onClick={() => toggle(id)}
+                  className={l.suitComponent === 'dupatta' ? 'lot-row-dupatta' : ''}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -3887,7 +3930,7 @@ function LotPickerModal({
                     padding: '8px 12px',
                     borderBottom: '1px solid var(--border)',
                     cursor: 'pointer',
-                    background: checked ? 'var(--primary-bg, #eff6ff)' : 'transparent',
+                    background: checked ? 'var(--primary-bg, #eff6ff)' : undefined,
                     transition: 'background 0.15s ease',
                   }}
                 >
@@ -3902,7 +3945,11 @@ function LotPickerModal({
                       <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span style={{ color: 'var(--text-secondary)', fontSize: 11 }}>#{lIdx + 1}</span>
                         <span>Lot #{l.lotNumber || l.lotNo || '—'}</span>
+                        <LotKindBadge lot={l} compact />
                         <span style={{ fontWeight: 400, color: 'var(--text-secondary)' }}>(Design: {l.designNo || '—'})</span>
+                        <span className={`lot-tone-pill lot-tone--${lotStatusTone(l.status || 'received back')}`}>
+                          {adminStatusShortLabel(l.status || 'received back')}
+                        </span>
                         {l._isDirectCompletedUnbilled && (
                           <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.3)' }}>
                             Direct Complete (No Bill#)

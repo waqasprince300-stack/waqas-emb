@@ -114,12 +114,24 @@ function resolveLinkedLotDesignDisplay(payment, lotsPool) {
   ).trim();
   if (payment._synthetic && payment.linkedDesignNo) {
     const lot = findLotByLinkedValue(lotsPool, linked, pBiz);
-    const isCombinedDupatta = Boolean(lot && lot.suitComponent === 'dupatta' && (lot.billAmount === 0 || !lot.billAmount));
+    const isCombinedDupatta = Boolean(
+      lot &&
+        lot.suitComponent === 'dupatta' &&
+        lot.linkedLotId &&
+        lot.ownerBillingChoice !== 'separate' &&
+        (lot.billAmount === 0 || !lot.billAmount)
+    );
     return { lotLabel: linked, designLabel: String(payment.linkedDesignNo).trim(), isCombinedDupatta };
   }
   const lot = findLotByLinkedValue(lotsPool, linked, pBiz);
   const design = lot?.designNo != null ? String(lot.designNo).trim() : '';
-  const isCombinedDupatta = Boolean(lot && lot.suitComponent === 'dupatta' && (lot.billAmount === 0 || !lot.billAmount));
+  const isCombinedDupatta = Boolean(
+    lot &&
+      lot.suitComponent === 'dupatta' &&
+      lot.linkedLotId &&
+      lot.ownerBillingChoice !== 'separate' &&
+      (lot.billAmount === 0 || !lot.billAmount)
+  );
   return { lotLabel: linked, designLabel: design, isCombinedDupatta };
 }
 
@@ -357,7 +369,7 @@ export default function Payments() {
           if (paymentBusinessOwnerId(p) !== ownerNameFilter) return false;
         }
         if (dateRange !== 'all') {
-          if (!isWithinDateRange(p.date, dateRange, customDateRange)) return false;
+          if (!isWithinDateRange(p.date || p.createdAt, dateRange, customDateRange)) return false;
         }
 
         if (searchTerm) {
@@ -507,26 +519,36 @@ export default function Payments() {
 
   const partyStatementSummary = useMemo(() => {
     if (!isParty) return null;
-    const billed = syntheticPartyBills.reduce((s, r) => s + Number(r.amount || 0), 0);
-    const paidFromAdmin = visibleDbPayments
+    const withinRange = (row) =>
+      dateRange === 'all' ||
+      isWithinDateRange(row?.date || row?.createdAt, dateRange, customDateRange);
+    const billed = syntheticPartyBills
+      .filter(withinRange)
+      .reduce((s, r) => s + Number(r.amount || 0), 0);
+    const scopedDbPayments = visibleDbPayments.filter(withinRange);
+    const paidFromAdmin = scopedDbPayments
       .filter((p) => p.type === 'Paid')
       .reduce((s, p) => s + Number(p.amount || 0), 0);
-    const paidToBusiness = visibleDbPayments
+    const paidToBusiness = scopedDbPayments
       .filter((p) => p.type === 'Received')
       .reduce((s, p) => s + Number(p.amount || 0), 0);
     /** Business still owes party (negative = party ahead): billed work − cash paid to party + cash party returned to business */
     const due = billed - paidFromAdmin + paidToBusiness;
     return { billed, paidFromAdmin, paidToBusiness, due };
-  }, [isParty, syntheticPartyBills, visibleDbPayments]);
+  }, [isParty, syntheticPartyBills, visibleDbPayments, dateRange, customDateRange]);
 
-  /** Payments included in admin summary cards (respects Owner / workspace filter; excludes non-cash Tally snapshots). */
+  /** Payments included in admin summary cards (respects Owner / workspace & active Date filter; excludes non-cash Tally snapshots). */
   const adminSummaryPaymentsPool = useMemo(() => {
     const nonTally = reportingPayments.filter((p) => p.type !== 'Tally');
-    if (!isAdmin) return nonTally;
-    if (ownerNameFilter === 'All') return nonTally;
+    const dateFiltered =
+      dateRange === 'all'
+        ? nonTally
+        : nonTally.filter((p) => isWithinDateRange(p.date || p.createdAt, dateRange, customDateRange));
+    if (!isAdmin) return dateFiltered;
+    if (ownerNameFilter === 'All') return dateFiltered;
     const wid = String(ownerNameFilter).trim();
-    return nonTally.filter((p) => paymentBusinessOwnerId(p) === wid);
-  }, [isAdmin, reportingPayments, ownerNameFilter]);
+    return dateFiltered.filter((p) => paymentBusinessOwnerId(p) === wid);
+  }, [isAdmin, reportingPayments, ownerNameFilter, dateRange, customDateRange]);
 
   const ownerNamesSet = useMemo(() => {
     const set = new Set();
@@ -629,19 +651,40 @@ export default function Payments() {
     if (!validateForm()) return;
     setPaymentSaving(true);
     try {
+      const targetBiz =
+        isAdmin && String(form.ownerWorkspaceId || '').trim()
+          ? form.ownerWorkspaceId
+          : activeBusinessOwnerId;
+      const partyTrim = String(form.party || '').trim();
+      const partyLower = partyTrim.toLowerCase();
+      const isOwnerName =
+        partyLower === 'owner' ||
+        partyLower === 'other' ||
+        (businessOwners || []).some(
+          (o) => String(o?.name || '').trim().toLowerCase() === partyLower
+        );
+      const matchedParty =
+        partyLower && !isOwnerName
+          ? (parties || []).find(
+              (p) =>
+                String(p.name || '').trim().toLowerCase() === partyLower &&
+                targetBiz &&
+                String(p.businessOwnerId || '') === String(targetBiz)
+            ) ||
+            (parties || []).find(
+              (p) => String(p.name || '').trim().toLowerCase() === partyLower
+            )
+          : null;
       const payload = {
         type: form.type,
         amount: form.amount,
         party: form.party,
+        ...(matchedParty ? { partyId: matchedParty.id || matchedParty._id } : {}),
         date: form.date,
         note: form.note || '',
         linkedLot: form.linkedLot || '',
         receipt: form.receipt || '',
       };
-      const targetBiz =
-        isAdmin && String(form.ownerWorkspaceId || '').trim()
-          ? form.ownerWorkspaceId
-          : activeBusinessOwnerId;
       await addPayment(payload, { businessOwnerId: targetBiz });
       setForm({
         type: 'Received',

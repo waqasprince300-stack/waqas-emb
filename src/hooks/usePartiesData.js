@@ -1,35 +1,61 @@
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import { apiService } from '../services/api';
 import { normalizeParty } from '../utils/lotNormalizer';
+import { createRecentWriteRegistry } from '../utils/recentWrites';
 
 export const INITIAL_PARTIES = [];
 
-export function usePartiesData() {
+export function usePartiesData({ trackWrite } = {}) {
   const [parties, setParties] = useState(INITIAL_PARTIES);
+  const recentWritesRef = useRef(null);
+  if (!recentWritesRef.current) recentWritesRef.current = createRecentWriteRegistry();
 
-  const addParty = useCallback(async (p) => {
-    const created = normalizeParty(await apiService.createParty(p));
-    const cid = String(created.id);
-    setParties((arr) =>
-      arr.some((x) => String(x.id) === cid)
-        ? arr.map((x) => (String(x.id) === cid ? created : x))
-        : [...arr, created]
-    );
-    return created;
-  }, []);
+  const runTracked = useCallback(
+    (promise) => (typeof trackWrite === 'function' ? trackWrite(promise) : promise),
+    [trackWrite]
+  );
 
-  const updateParty = useCallback(async (id, p) => {
-    const updated = normalizeParty(await apiService.updateParty(id, p));
-    const idStr = String(id);
-    setParties((arr) => arr.map((x) => (String(x.id) === idStr ? updated : x)));
-    return updated;
-  }, []);
+  const reconcileServerParties = useCallback(
+    (list) => recentWritesRef.current.reconcile(list),
+    []
+  );
+  const resetRecentPartyWrites = useCallback(() => recentWritesRef.current.clear(), []);
 
-  const deleteParty = useCallback(async (id) => {
-    await apiService.deleteParty(id);
-    const idStr = String(id);
-    setParties((arr) => arr.filter((x) => String(x.id) !== idStr));
-  }, []);
+  const addParty = useCallback(
+    async (p) => {
+      const created = normalizeParty(await runTracked(apiService.createParty(p)));
+      recentWritesRef.current.recordUpsert(created);
+      const cid = String(created.id);
+      setParties((arr) =>
+        arr.some((x) => String(x.id) === cid)
+          ? arr.map((x) => (String(x.id) === cid ? created : x))
+          : [...arr, created]
+      );
+      return created;
+    },
+    [runTracked]
+  );
+
+  const updateParty = useCallback(
+    async (id, p) => {
+      const updated = normalizeParty(await runTracked(apiService.updateParty(id, p)));
+      recentWritesRef.current.recordUpsert(updated);
+      const idStr = String(id);
+      setParties((arr) => arr.map((x) => (String(x.id) === idStr ? updated : x)));
+      return updated;
+    },
+    [runTracked]
+  );
+
+  const deleteParty = useCallback(
+    async (id) => {
+      await runTracked(apiService.deleteParty(id));
+      const idStr = String(id);
+      recentWritesRef.current.recordDelete(idStr);
+      setParties((arr) => arr.filter((x) => String(x.id) !== idStr));
+    },
+    [runTracked]
+  );
 
   const partiesById = useMemo(() => {
     const map = new Map();
@@ -55,5 +81,7 @@ export function usePartiesData() {
     deleteParty,
     getPartyById,
     getPartyName,
+    reconcileServerParties,
+    resetRecentPartyWrites,
   };
 }

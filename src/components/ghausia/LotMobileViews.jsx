@@ -7,6 +7,21 @@ import { NoteReadOnlyBox } from '../voice/VoiceNoteControl';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { workspaceDisplayTitleForLot } from '../../utils/businessWorkspace';
 import { STATUS_OPTIONS } from '../../utils/ghausiaHelpers';
+import { lotStatusTone, lotKind, isPairedWithPrevious } from '../../utils/lotStatusVisuals';
+import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
+
+const lotCardToneClasses = (l, tab) => {
+  const tone = tab === 'completed' ? 'completed' : lotStatusTone(l.status);
+  return `lot-tone-card lot-tone--${tone}${lotKind(l) === 'dupatta' ? ' lot-card--dupatta' : ''}`;
+};
+
+const PairNote = ({ list, index }) => {
+  if (!isPairedWithPrevious(list, index)) return null;
+  const main = list[index - 1];
+  return (
+    <span className="lot-pair-note">↳ Lot #{main.lotNumber || main.lotNo || '—'} ka dupatta</span>
+  );
+};
 
 const getLotStatusDate = (lot) => {
   if (!lot) return null;
@@ -88,15 +103,14 @@ export default function LotMobileViews({
         {filtered.length === 0 ? (
           <LotEmptyState {...emptyStateProps} />
         ) : (
-          paginatedLots.map((l) => (
-            <div key={`gh-tile-${l.id}`} className={`lot-tile-card modern-lot-card stagger-item ${l.suitComponent === 'dupatta' ? 'lot-row-dupatta' : l.suitComponent === 'main' && l.suitType === '3-piece' ? 'lot-row-main' : ''}`}>
+          paginatedLots.map((l, idx) => (
+            <div key={`gh-tile-${l.id}`} className={`lot-tile-card modern-lot-card stagger-item ${lotCardToneClasses(l, lotTableTab)}`}>
               <div className="lot-tile-header">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                     <span className="lot-tile-number">Lot {l.lotNumber ? `#${l.lotNumber}` : <span style={{ fontStyle: 'italic', fontWeight: 500, color: 'var(--text-muted, #94a3b8)' }}>(No Lot)</span>}</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                    {l.suitComponent === 'dupatta' && <button type="button" onClick={() => openEdit(l)} style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: 'var(--primary-bg, #fdf4ff)', color: 'var(--primary, #a21caf)', border: '1px solid var(--border, #f5d0fe)', borderRadius: 4, cursor: 'pointer' }}>Dupatta</button>}
-                    {l.suitComponent === 'main' && l.suitType === '3-piece' && <button type="button" onClick={() => openEdit(l)} style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: 'var(--primary-bg, #eff6ff)', color: 'var(--primary, #1d4ed8)', border: '1px solid var(--border, #bfdbfe)', borderRadius: 4, cursor: 'pointer' }}>Main Lot</button>}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                    <LotKindBadge lot={l} onClick={() => openEdit(l)} />
                     {l.isRework && <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: 'var(--primary-bg, #fffbeb)', color: 'var(--primary, #b45309)', border: '1px solid var(--border, #fde68a)', borderRadius: 4 }}>Rework</span>}
                     {l.linkedLotId && (
                       <button type="button" onClick={() => openLinkedLot(l.linkedLotId)} style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: 'var(--primary-bg, #f8fafc)', color: 'var(--text-secondary, #334155)', border: '1px solid var(--border, #cbd5e1)', borderRadius: 4, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -107,6 +121,7 @@ export default function LotMobileViews({
                   </div>
                   </div>
                   {l.designNo ? <div className="lot-tile-design">Design #{l.designNo}</div> : null}
+                  <PairNote list={paginatedLots} index={idx} />
                 </div>
                 <div style={{ flexBasis: '100%', marginTop: 4 }}>
                   {lotTableTab === 'completed' ? (
@@ -140,6 +155,7 @@ export default function LotMobileViews({
                       date={getLotStatusDate(l)}
                       disabled={completionPersistingLotId === l.id || inlineSummaryBusy}
                       onChange={(next) => setLotStatus(l, next)}
+                      className={`lot-tone-select lot-tone--${lotStatusTone(l.status)}`}
                       wrapStyle={{ display: 'block', width: '100%' }}
                       style={{
                         width: '100%',
@@ -164,6 +180,7 @@ export default function LotMobileViews({
                   <span className="info-chip">{l.colors || 0} col</span>
                   <span className="info-chip">{l.pieces || 0} pcs</span>
                 </div>
+                {lotTableTab !== 'completed' && <LotAlertTags lot={l} />}
 
                 <div style={{ marginTop: 4 }}>
                   <PartyPickerSelect
@@ -243,15 +260,14 @@ export default function LotMobileViews({
       {filtered.length === 0 ? (
         <LotEmptyState {...emptyStateProps} />
       ) : (
-        paginatedLots.map((l) => (
-          <div key={`gh-mob-${l.id}`} className="ghausia-mobile-card modern-lot-card animate-fade-in">
+        paginatedLots.map((l, idx) => (
+          <div key={`gh-mob-${l.id}`} className={`ghausia-mobile-card modern-lot-card animate-fade-in ${lotCardToneClasses(l, lotTableTab)}`}>
             <div className="gh-mob-header">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                   <span className="gh-mob-lot-no">Lot {l.lotNumber ? `#${l.lotNumber}` : <span style={{ fontStyle: 'italic', fontWeight: 500, color: 'var(--text-muted, #94a3b8)' }}>(No Lot)</span>}</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                    {l.suitComponent === 'dupatta' && <button type="button" onClick={() => openEdit(l)} style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: 'var(--primary-bg, #fdf4ff)', color: 'var(--primary, #a21caf)', border: '1px solid var(--border, #f5d0fe)', borderRadius: 4, cursor: 'pointer' }}>Dupatta</button>}
-                    {l.suitComponent === 'main' && l.suitType === '3-piece' && <button type="button" onClick={() => openEdit(l)} style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: 'var(--primary-bg, #eff6ff)', color: 'var(--primary, #1d4ed8)', border: '1px solid var(--border, #bfdbfe)', borderRadius: 4, cursor: 'pointer' }}>Main Lot</button>}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                    <LotKindBadge lot={l} onClick={() => openEdit(l)} />
                     {l.isRework && <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: 'var(--primary-bg, #fffbeb)', color: 'var(--primary, #b45309)', border: '1px solid var(--border, #fde68a)', borderRadius: 4 }}>Rework</span>}
                     {l.linkedLotId && (
                       <button type="button" onClick={() => openLinkedLot(l.linkedLotId)} style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: 'var(--primary-bg, #f8fafc)', color: 'var(--text-secondary, #334155)', border: '1px solid var(--border, #cbd5e1)', borderRadius: 4, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -262,6 +278,7 @@ export default function LotMobileViews({
                   </div>
                 </div>
                 {l.designNo ? <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary, #475569)' }}>Design #{l.designNo}</span> : null}
+                <PairNote list={paginatedLots} index={idx} />
               </div>
               <div>
                 {lotTableTab === 'completed' ? (
@@ -296,6 +313,7 @@ export default function LotMobileViews({
                     date={getLotStatusDate(l)}
                     disabled={completionPersistingLotId === l.id || inlineSummaryBusy}
                     onChange={(next) => setLotStatus(l, next)}
+                    className={`lot-tone-select lot-tone--${lotStatusTone(l.status)}`}
                     style={{
                       fontSize: 12.5,
                       fontWeight: 700,
@@ -315,6 +333,7 @@ export default function LotMobileViews({
                 <span className="info-chip">Col: {l.colors || 0}</span>
                 <span className="info-chip">Pcs: {l.pieces || 0}</span>
               </div>
+              {lotTableTab !== 'completed' && <LotAlertTags lot={l} />}
 
               <div style={{ marginTop: 4 }}>
                 <PartyPickerSelect

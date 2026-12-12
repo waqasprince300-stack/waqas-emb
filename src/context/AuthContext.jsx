@@ -237,6 +237,28 @@ export function AuthProvider({ children }) {
   );
 
   const logout = useCallback(() => {
+    let authToken = '';
+    try {
+      const rawSession = localStorage.getItem(SESSION_KEY);
+      authToken = safeJsonParse(rawSession, null)?.token || '';
+    } catch {
+      authToken = '';
+    }
+
+    if (authToken && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      void (async () => {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          const sub = await reg?.pushManager?.getSubscription();
+          if (sub?.endpoint) {
+            await apiService.unsubscribePushNotification(sub.endpoint, authToken);
+          }
+        } catch {
+          /* best-effort detach on logout */
+        }
+      })();
+    }
+
     disconnectRealtime();
     localStorage.removeItem(SESSION_KEY);
     try {

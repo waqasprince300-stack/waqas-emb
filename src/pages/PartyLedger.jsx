@@ -36,8 +36,11 @@ import PLPicturesModal from '../components/partyLedger/PLPicturesModal';
 import PLReceiptPreviewModal from '../components/partyLedger/PLReceiptPreviewModal';
 import PLRevisionRequestModal from '../components/partyLedger/PLRevisionRequestModal';
 import PLRevisionReviewModal from '../components/partyLedger/PLRevisionReviewModal';
-import { adminLotNotDispatched } from '../utils/ledgerStatusHelpers';
+import { adminLotNotDispatched, partyFacingStatusLabel } from '../utils/ledgerStatusHelpers';
+import { pairLinkedLots } from '../utils/lotStatusVisuals';
 import useDebounce from '../hooks/useDebounce';
+
+const LEDGER_CHIP_STATUSES = ['Pending', 'In Progress', 'Pending review', 'Rejected'];
 
 // From the party's perspective: dispatched = In Progress, received back = Completed
 // If party name is unknown, status should be Pending
@@ -449,14 +452,14 @@ export default function PartyLedger() {
   /** Non-completed lots strictly read explicit party-facing bills (never owner-bill fallback). */
   const getActiveLedgerBillDisplay = (l) => getPartyLedgerBillDisplay(ledgerPartyEdits[l.id] || {});
 
-  const filtered = useMemo(() => {
-    const list = assignedLots.filter((l) => {
+  const matchesLedgerBaseFilters = useCallback(
+    (l) => {
       const q = debouncedSearch.toLowerCase();
       const lotLabel = (l.lotNo || l.lotNumber || '').toLowerCase();
       const designNo = String(l.designNo || '').toLowerCase();
       const fabric = String(l.fabric || '').toLowerCase();
       const description = String(l.description || '').toLowerCase();
-      
+
       let matchQ = true;
       if (q) {
         if (searchField === 'all') {
@@ -471,28 +474,55 @@ export default function PartyLedger() {
           matchQ = description.includes(q);
         }
       }
-      const matchP = partyFilter === 'All' || samePartyId(l.partyId, partyFilter);
+      if (!matchQ) return false;
+      if (partyFilter !== 'All' && !samePartyId(l.partyId, partyFilter)) return false;
       if (componentFilter === 'dupatta' && l.suitComponent !== 'dupatta') return false;
       if (componentFilter === 'main' && l.suitComponent === 'dupatta') return false;
+      return true;
+    },
+    [debouncedSearch, searchField, partyFilter, componentFilter]
+  );
+
+  const filtered = useMemo(() => {
+    const list = assignedLots.filter((l) => {
+      if (!matchesLedgerBaseFilters(l)) return false;
       const displayStatus = getDisplayStatus(l);
-      const matchTab =
-        ledgerLotsTab === 'completed'
-          ? displayStatus === 'Completed'
-          : displayStatus !== 'Completed';
-      const matchS =
-        matchTab &&
-        (ledgerLotsTab === 'completed' || statusFilter === 'All' || displayStatus === statusFilter);
-      return matchQ && matchP && matchS;
+      if (ledgerLotsTab === 'completed') return displayStatus === 'Completed';
+      if (displayStatus === 'Completed') return false;
+      return statusFilter === 'All' || displayStatus === statusFilter;
     });
-    return [...list].sort((a, b) => {
-      if (ledgerLotsTab === 'completed' && isAdmin) {
-        const aPend = hasPendingBillRevisionRequest(partyEditForLot(ledgerPartyEdits, a));
-        const bPend = hasPendingBillRevisionRequest(partyEditForLot(ledgerPartyEdits, b));
-        if (aPend !== bPend) return aPend ? -1 : 1;
-      }
-      return comparePartyLedgerLots(a, b, ledgerPartyEdits);
-    });
-  }, [assignedLots, debouncedSearch, searchField, partyFilter, ledgerLotsTab, statusFilter, componentFilter, ledgerPartyEdits, isAdmin]);
+    return pairLinkedLots(
+      [...list].sort((a, b) => {
+        if (ledgerLotsTab === 'completed' && isAdmin) {
+          const aPend = hasPendingBillRevisionRequest(partyEditForLot(ledgerPartyEdits, a));
+          const bPend = hasPendingBillRevisionRequest(partyEditForLot(ledgerPartyEdits, b));
+          if (aPend !== bPend) return aPend ? -1 : 1;
+        }
+        return comparePartyLedgerLots(a, b, ledgerPartyEdits);
+      })
+    );
+  }, [assignedLots, matchesLedgerBaseFilters, getDisplayStatus, ledgerLotsTab, statusFilter, ledgerPartyEdits, isAdmin]);
+
+  /** One-tap status chips for the "Other lots" tab (counts ignore only the status filter). */
+  const ledgerStatusChipOptions = useMemo(() => {
+    const counts = {};
+    let total = 0;
+    for (const l of assignedLots) {
+      if (!matchesLedgerBaseFilters(l)) continue;
+      const ds = getDisplayStatus(l);
+      if (ds === 'Completed') continue;
+      counts[ds] = (counts[ds] || 0) + 1;
+      total += 1;
+    }
+    return [
+      { value: 'All', label: 'Sab', count: total },
+      ...LEDGER_CHIP_STATUSES.map((s) => ({
+        value: s,
+        label: partyFacingStatusLabel(s, isParty),
+        count: counts[s] || 0,
+      })),
+    ];
+  }, [assignedLots, matchesLedgerBaseFilters, getDisplayStatus, isParty]);
 
   /** Summary cards ignore Status filter - only party / search / dates / workspace (via assignedLots). */
   const lotsForSummaryStats = useMemo(() => {
@@ -1767,6 +1797,40 @@ export default function PartyLedger() {
         ? assignedLots
         : assignedLots.filter((l) => samePartyId(l.partyId, partyFilter));
 
+    if (isParty) {
+      const userPid = String(user?.partyId || '').trim();
+      const userPname = String(user?.partyName || '').trim().toLowerCase();
+      const matchesPartyUserPayment = (p) => {
+        const pid = String(p.partyId || '').trim();
+        const pname = String(p.party || '').trim().toLowerCase();
+        if (pname === 'owner') return false;
+        if (!pid && ownerNamesSet.has(pname) && !partyNameSet.has(pname)) return false;
+        if (userPid && pid) return pid === userPid;
+        if (userPname && pname) return pname === userPname;
+        return isVendorPartyPayment(p);
+      };
+      const { partyCompletedAmt, partyTotalBillAmt } = sumPartyLedgerLots(assignedLots);
+      const receivedFromBusiness = pays
+        .filter(matchesPartyUserPayment)
+        .reduce((s, p) => s + Number(p.amount || 0), 0);
+      const paidToBusiness = receiveds
+        .filter(matchesPartyUserPayment)
+        .reduce((s, p) => s + Number(p.amount || 0), 0);
+      const completedNet = partyCompletedAmt - receivedFromBusiness + paidToBusiness;
+      const balance = partyTotalBillAmt - receivedFromBusiness + paidToBusiness;
+      return {
+        balance,
+        receivedFromBusiness,
+        paidToBusiness,
+        completedNet,
+        totalAdvance: completedNet < 0 ? Math.abs(completedNet) : 0,
+        hint:
+          workspaceFilter === 'All'
+            ? 'Overall ledger (Status filter does not change these totals).'
+            : 'Overall for this workspace (Status filter does not change these totals).',
+      };
+    }
+
     if (partyFilter === 'All') {
       // Reconciled per-party aggregation (matches Parties page vendor accounting):
       // Each party's balance is evaluated independently. Advances of one party do NOT reduce what is owed to another party.
@@ -1903,6 +1967,8 @@ export default function PartyLedger() {
     isAdmin,
     workspaceFilter,
     isParty,
+    user?.partyId,
+    user?.partyName,
   ]);
   const handleRowStatusChange = async (lot, newStatus) => {
     if (newStatus === 'Completed') {
@@ -2161,6 +2227,7 @@ export default function PartyLedger() {
         setCustomEnd={setCustomEnd}
         statusFilter={statusFilter}
         setStatusFilter={setStatusFilter}
+        statusChipOptions={ledgerStatusChipOptions}
         componentFilter={componentFilter}
         setComponentFilter={setComponentFilter}
         isAdmin={isAdmin}

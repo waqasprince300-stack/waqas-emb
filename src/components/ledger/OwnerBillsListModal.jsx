@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Swal from 'sweetalert2';
 import apiService from '../../services/api';
+import { useApp } from '../../context/AppContext';
 import Loader from '../Loader';
 import { Modal } from '../UI';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
+import { billBelongsToWorkspace, sortOwnerBillsNewestFirst } from '../../utils/ownerBillDefaults';
 
 /**
  * OwnerBillsListModal
@@ -23,21 +25,48 @@ export default function OwnerBillsListModal({
   onCreateNew,
   onBillDeleted,
 }) {
-  const [bills, setBills] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const {
+    reportingOwnerBills = [],
+    businessOwners = [],
+    applyOwnerBillDeletedLocally,
+    replaceWorkspaceOwnerBills,
+  } = useApp();
+  const primaryOwnerId = String(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '').trim();
+  const isPrimaryOwner = !primaryOwnerId || String(ownerId || '').trim() === primaryOwnerId;
+  const contextBills = useMemo(
+    () =>
+      sortOwnerBillsNewestFirst(
+        (reportingOwnerBills || []).filter((b) =>
+          billBelongsToWorkspace(b, ownerId, { isPrimary: isPrimaryOwner })
+        )
+      ),
+    [reportingOwnerBills, ownerId, isPrimaryOwner]
+  );
+  const [bills, setBills] = useState(contextBills);
+  const [loading, setLoading] = useState(() => contextBills.length === 0);
   const [deletingId, setDeletingId] = useState(null);
 
+  useEffect(() => {
+    if (contextBills.length > 0) {
+      setBills(contextBills);
+    }
+  }, [contextBills]);
+
   const loadBills = useCallback(async () => {
-    setLoading(true);
+    setLoading((prev) => prev && contextBills.length === 0);
     try {
       const res = await apiService.getOwnerBills(ownerId);
-      setBills(res?.bills || []);
+      const fetched = res?.bills || [];
+      setBills(fetched);
+      if (Array.isArray(res?.bills)) {
+        replaceWorkspaceOwnerBills?.(ownerId, fetched);
+      }
     } catch (err) {
       console.warn('Could not load owner bills:', err.message);
     } finally {
       setLoading(false);
     }
-  }, [ownerId]);
+  }, [ownerId, contextBills.length, replaceWorkspaceOwnerBills]);
 
   useEffect(() => {
     loadBills();
@@ -69,6 +98,7 @@ export default function OwnerBillsListModal({
       try {
         const delRes = await apiService.deleteOwnerBill(billId, ownerId);
         clearOwnerBillsSessionCache(ownerId);
+        applyOwnerBillDeletedLocally?.(billId);
         const cascadedList = Array.isArray(delRes?.cascadedBillNos) ? delRes.cascadedBillNos : [];
         Swal.fire({
           toast: true,

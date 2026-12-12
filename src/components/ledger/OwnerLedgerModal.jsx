@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Modal, FormGroup } from '../UI';
 import { latestDateFrom, formatDisplayDateTime, DateRangeSelect, isWithinDateRange, parseDateValue } from '../../utils/dateFilters';
 import { getBusinessBillAmount } from '../../utils/partyBillPrivacy';
@@ -10,6 +10,7 @@ import { useApp } from '../../context/AppContext';
 import OwnerBillModal from './OwnerBillModal';
 import OwnerBillsListModal from './OwnerBillsListModal';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
+import { billBelongsToWorkspace, computeOwnerBillNextDefaults, sortOwnerBillsNewestFirst } from '../../utils/ownerBillDefaults';
 import { isAutoOwnerLotSettlement, isOwnerPartyMatch } from '../../utils/paymentDisplay';
 import { ownerSettledAmountForLot } from '../../utils/lotKeyHelpers';
 import { computeWorkspaceOwnerReceivable, parseTallyBaqayaAmount } from '../../utils/ownerReceivable';
@@ -23,6 +24,7 @@ const localTodayISO = () => {
 };
 
 function TallyModal({ ownerId, ownerName, currentBalance = 0, onClose, onAdded }) {
+  const { addPayment } = useApp();
   const [date, setDate] = useState(() => localTodayISO());
   const [note, setNote] = useState('');
   const [isCheckpointOnly, setIsCheckpointOnly] = useState(false);
@@ -45,7 +47,8 @@ function TallyModal({ ownerId, ownerName, currentBalance = 0, onClose, onAdded }
     setLoading(true);
     try {
       const refText = `${note.trim() || 'Verified'}${ownerName ? ` (${ownerName})` : ''}`;
-      await apiService.createPayment({
+      // Route through addPayment so the Tally lands in app state instantly (no stale Net balance flash).
+      await addPayment({
         type: 'Tally',
         party: 'Owner',
         date: date,
@@ -54,7 +57,7 @@ function TallyModal({ ownerId, ownerName, currentBalance = 0, onClose, onAdded }
           : `Matched up to: ${refText} (Baqaya: Rs ${snapAmt.toLocaleString()})`,
         amount: isCheckpointOnly ? 0 : snapAmt,
         businessOwnerId: ownerId,
-      }, ownerId);
+      }, { businessOwnerId: ownerId });
       onAdded();
     } catch (err) {
       alert('Error adding tally: ' + (err.response?.data?.error || err.message));
@@ -164,38 +167,23 @@ export default function OwnerLedgerModal({
   onClose,
   onRefresh,
 }) {
-  const { markLotsBilledLocally, revertLotsBilledLocally, businessOwners = [] } = useApp();
+  const {
+    reportingOwnerBills = [],
+    markLotsBilledLocally,
+    revertLotsBilledLocally,
+    applyOwnerBillSavedLocally,
+    applyOwnerBillDeletedLocally,
+    replaceWorkspaceOwnerBills,
+    businessOwners = [],
+  } = useApp();
   const [showTallyModal, setShowTallyModal] = useState(false);
   const [showBillModal, setShowBillModal] = useState(false);
   const [showBillsList, setShowBillsList] = useState(false);
   const [selectedBillToView, setSelectedBillToView] = useState(null);
-  const [billsCount, setBillsCount] = useState(0);
-  const [bills, setBills] = useState([]);
-  const [billsDefaults, setBillsDefaults] = useState(null);
 
   const [dateRange, setDateRange] = useState('all');
   const [customDateRange, setCustomDateRange] = useState({ start: '', end: '' });
 
-  const fetchBills = useCallback(async () => {
-    if (!ownerId) return;
-    try {
-      const res = await apiService.getOwnerBills(ownerId);
-      setBills(res?.bills || []);
-      setBillsDefaults(res?.nextDefaults || null);
-      setBillsCount(res?.bills?.length || 0);
-    } catch (err) {
-      // Ignore fetch errors silently
-    }
-  }, [ownerId]);
-
-  useEffect(() => {
-    setBills([]);
-    setBillsDefaults(null);
-    setBillsCount(0);
-    setSelectedBillToView(null);
-    fetchBills();
-  }, [fetchBills]);
-  
   // Build raw rows
   const raw = [];
   const normalizedOwnerId = normalizedBusinessOwnerId(ownerId);
@@ -203,10 +191,48 @@ export default function OwnerLedgerModal({
     normalizedBusinessOwnerId(primaryOwnerId) ||
     normalizedBusinessOwnerId(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '');
   const isPrimaryOwner = !effectivePrimaryOwnerId || normalizedOwnerId === effectivePrimaryOwnerId;
-  const belongsToOwnerWorkspace = (rawDocBizId) => {
-    const docBiz = normalizedBusinessOwnerId(rawDocBizId);
-    return docBiz ? docBiz === normalizedOwnerId : isPrimaryOwner;
-  };
+  const belongsToOwnerWorkspace = useCallback(
+    (rawDocBizId) => {
+      const docBiz = normalizedBusinessOwnerId(rawDocBizId);
+      return docBiz ? docBiz === normalizedOwnerId : isPrimaryOwner;
+    },
+    [normalizedOwnerId, isPrimaryOwner]
+  );
+
+  // Live Owner Bills synced directly from AppContext (eliminates stale empty flash on modal open / switch)
+  const bills = useMemo(
+    () =>
+      sortOwnerBillsNewestFirst(
+        (reportingOwnerBills || []).filter((b) =>
+          billBelongsToWorkspace(b, normalizedOwnerId, { isPrimary: isPrimaryOwner })
+        )
+      ),
+    [reportingOwnerBills, normalizedOwnerId, isPrimaryOwner]
+  );
+  const billsCount = bills.length;
+  const billsDefaults = useMemo(() => {
+    const wsPays = (payments || []).filter((p) =>
+      belongsToOwnerWorkspace(p.businessOwnerId || p.ownerWorkspaceId || p.ownerWorkspace)
+    );
+    return computeOwnerBillNextDefaults(bills, wsPays);
+  }, [bills, payments, belongsToOwnerWorkspace]);
+
+  const fetchBills = useCallback(async () => {
+    if (!ownerId) return;
+    try {
+      const res = await apiService.getOwnerBills(ownerId);
+      if (Array.isArray(res?.bills)) {
+        replaceWorkspaceOwnerBills?.(ownerId, res.bills);
+      }
+    } catch (err) {
+      // Ignore fetch errors silently
+    }
+  }, [ownerId, replaceWorkspaceOwnerBills]);
+
+  useEffect(() => {
+    setSelectedBillToView(null);
+    fetchBills();
+  }, [fetchBills]);
 
   // Map finalized bills by ID so lots billed inside an OwnerBill sort cleanly right BEFORE that bill's Tally marker
   const billsById = new Map();
@@ -1021,6 +1047,7 @@ export default function OwnerLedgerModal({
           onSaved={(savedBill) => {
             const savedBizId = String(savedBill?.businessOwnerId || ownerId || '');
             const billedLots = savedBill?.lots || billableLotsForOwner;
+            applyOwnerBillSavedLocally?.({ ...savedBill, businessOwnerId: savedBizId });
             if (selectedBillToView) {
               revertLotsBilledLocally?.(
                 selectedBillToView.id || selectedBillToView._id,
@@ -1058,6 +1085,7 @@ export default function OwnerLedgerModal({
             const ownerForRevert = String(
               deletedOwnerId || b?.businessOwnerId?._id || b?.businessOwnerId || ownerId || ''
             );
+            applyOwnerBillDeletedLocally?.(b?.id || b?._id);
             clearOwnerBillsSessionCache(ownerForRevert);
             revertLotsBilledLocally?.(b?.id || b?._id, b?.billNo, b?.bookNo, ownerForRevert, b?.lots);
             onRefresh?.();

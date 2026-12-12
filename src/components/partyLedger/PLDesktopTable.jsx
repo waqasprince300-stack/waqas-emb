@@ -12,6 +12,8 @@ import {
 // removed unused import
 
 import { partyFacingStatusLabel, adminLotNotDispatched } from '../../utils/ledgerStatusHelpers';
+import { lotStatusTone, isPairedWithPrevious } from '../../utils/lotStatusVisuals';
+import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
 
 /**
  * PLDesktopTable — Renders the desktop lot table for Party Ledger.
@@ -109,25 +111,31 @@ export default function PLDesktopTable({
                 </td>
               </tr>
             ) : (
-              paginatedLots.map((l) => {
+              paginatedLots.map((l, idx) => {
                 const pe = ledgerPartyEdits[l.id] || {};
                 const displayStatus = getDisplayStatus(l);
                 const partyBillOnly = getPartyLedgerBillDisplay(pe);
                 const displayComplete = getDisplayCompleteDate(l, pe);
+                const tone = lotStatusTone(displayStatus);
+                const pairedChild = isPairedWithPrevious(paginatedLots, idx);
                 return (
                   <tr
                     key={l.id}
                     id={`pl-lot-row-${l.id}`}
                     data-pl-lot-id={l.id}
-                    className="stagger-item"
+                    className={`stagger-item lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
                     style={
                       String(highlightLotId) === String(l.id)
                         ? { background: 'var(--warning-bg, #fef3c7)', boxShadow: 'inset 0 0 0 2px var(--warning, #f59e0b)' }
                         : undefined
                     }
                   >
-                    <td style={{ fontWeight: 700, color: 'var(--primary, #1e40af)', whiteSpace: 'nowrap' }}>
-                      {l.lotNo || l.lotNumber}
+                    <td style={{ fontWeight: 700, color: 'var(--primary, #1e40af)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                        {pairedChild && <span className="lot-pair-note" title="Upar wale main lot ka dupatta">↳</span>}
+                        <span style={{ whiteSpace: 'nowrap' }}>{l.lotNo || l.lotNumber}</span>
+                        <LotKindBadge lot={l} compact />
+                      </div>
                     </td>
                     <td style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{l.designNo}</td>
                     <td className="desc-col">
@@ -193,54 +201,13 @@ export default function PLDesktopTable({
                       </td>
                     )}
                     <td>
-                      {displayStatus === 'Completed' ? (
-                        <span
-                          style={{
-                            fontSize: 12,
-                            color: 'green',
-                            marginTop: 3,
-                            fontWeight: '500',
-                            padding: '2px 8px',
-                            borderRadius: 6,
-                            background: 'var(--success-bg, #dcfce7)',
-                            border: '1px solid var(--success-bg, #dcfce7)',
-                          }}
-                        >
-                          Completed
-                        </span>
-                      ) : displayStatus === 'Pending review' ? (
-                        <span
-                          style={{
-                            fontSize: 12,
-                            color: 'var(--warning, #92400e)',
-                            marginTop: 3,
-                            fontWeight: 600,
-                            padding: '2px 8px',
-                            borderRadius: 6,
-                            background: 'var(--warning-bg, #fef3c7)',
-                            border: '1px solid var(--warning-bg, #fcd34d)',
-                          }}
-                        >
-                          {partyFacingStatusLabel('Pending review', isParty)}
-                        </span>
-                      ) : displayStatus === 'Pending' && isParty ? (
-                        <span
-                          style={{
-                            fontSize: 12,
-                            color: 'var(--warning, #b45309)',
-                            marginTop: 3,
-                            fontWeight: 600,
-                            padding: '2px 8px',
-                            borderRadius: 6,
-                            background: 'var(--warning-bg, #fef3c7)',
-                            border: '1px solid var(--warning-bg, #fcd34d)',
-                          }}
-                        >
-                          {partyFacingStatusLabel('Pending', isParty)}
+                      {displayStatus === 'Completed' || displayStatus === 'Pending review' || (displayStatus === 'Pending' && isParty) ? (
+                        <span className={`lot-tone-pill lot-tone--${tone}`}>
+                          {displayStatus === 'Completed' ? 'Completed' : partyFacingStatusLabel(displayStatus, isParty)}
                         </span>
                       ) : (
                         <select
-                          className="form-select"
+                          className={`form-select lot-tone-select lot-tone--${tone}`}
                           style={{
                             width: '100%',
                             minWidth: 0,
@@ -281,6 +248,7 @@ export default function PLDesktopTable({
                           </option>
                         </select>
                       )}
+                      <LotAlertTags lot={l} withPartyStatus={displayStatus} partyView={isParty} showMissingParty={false} />
                     </td>
                     <td
                       style={{

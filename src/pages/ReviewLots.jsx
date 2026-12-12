@@ -19,6 +19,8 @@ import {
   ownerSettledAmountForLot,
 } from '../utils/lotKeyHelpers';
 import useDebounce from '../hooks/useDebounce';
+import { LotKindBadge, LotAlertTags } from '../components/lots/LotVisuals';
+import { lotStatusTone, adminStatusShortLabel, pairLinkedLots, isPairedWithPrevious } from '../utils/lotStatusVisuals';
 
 function hasOwnerReceivedForLot(lot, payments) {
   if (!lot) return false;
@@ -88,6 +90,7 @@ export default function ReviewLots() {
   const PAGE_SIZE = 15;
   const [search, setSearch] = useState('');
   const [searchField, setSearchField] = useState('all');
+  const [quickFilter, setQuickFilter] = useState('all');
   const [page, setPage] = useState(1);
   const listTopRef = useRef(null);
   const [busyId, setBusyId] = useState(null);
@@ -119,9 +122,9 @@ export default function ReviewLots() {
 
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, searchField]);
+  }, [debouncedSearch, searchField, quickFilter]);
 
-  const pendingLots = useMemo(() => {
+  const basePendingLots = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
     const list = reportingLots.filter((l) => {
       if (
@@ -155,6 +158,18 @@ export default function ReviewLots() {
       return comparePartyLedgerLots(a, b, reportingPartyEdits);
     });
   }, [reportingLots, reportingPartyEdits, debouncedSearch, searchField, partyNameById]);
+
+  const pendingLots = useMemo(() => {
+    let list = basePendingLots;
+    if (quickFilter === 'dupatta') {
+      list = list.filter((l) => l.suitComponent === 'dupatta');
+    } else if (quickFilter === 'main') {
+      list = list.filter((l) => l.suitComponent !== 'dupatta');
+    } else if (quickFilter === 'revision') {
+      list = list.filter((l) => pendingRevisionIsReal(reportingPartyEdits[l.id]));
+    }
+    return pairLinkedLots(list);
+  }, [basePendingLots, quickFilter, reportingPartyEdits]);
 
   const totalPages = Math.max(1, Math.ceil(pendingLots.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -450,9 +465,12 @@ export default function ReviewLots() {
 
   return (
     <div>
-      <div className="page-header">
+      <div className="page-header rl-page-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div>
-          <div className="page-title">Review lots</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="page-title">Review lots</div>
+            <span className="lot-tone-pill lot-tone--review">{basePendingLots.length} waiting</span>
+          </div>
           <div className="page-subtitle">
             Party-submitted completions wait here. Approve to make lots billable to owner, or reject
             with a note the party will see.
@@ -460,21 +478,47 @@ export default function ReviewLots() {
         </div>
       </div>
 
-      <div ref={listTopRef} className="toolbar pl-toolbar">
-        <SearchBar 
-          value={search} 
-          onChange={setSearch} 
-          placeholder="Search..." 
-          searchField={searchField}
-          onSearchFieldChange={setSearchField}
-          resultCount={pendingLots.length}
-          searchOptions={[
-            { label: 'All', value: 'all' },
-            { label: 'Lot', value: 'lotNo' },
-            { label: 'Design', value: 'designNo' },
-            { label: 'Party', value: 'party' },
-          ]}
-        />
+      <div ref={listTopRef} className="rl-filter-bar">
+        <div className="toolbar pl-toolbar rl-toolbar-search">
+          <SearchBar 
+            value={search} 
+            onChange={setSearch} 
+            placeholder="Search..." 
+            searchField={searchField}
+            onSearchFieldChange={setSearchField}
+            resultCount={pendingLots.length}
+            searchOptions={[
+              { label: 'All', value: 'all' },
+              { label: 'Lot', value: 'lotNo' },
+              { label: 'Design', value: 'designNo' },
+              { label: 'Party', value: 'party' },
+            ]}
+          />
+        </div>
+
+        <div className="lot-status-chips hide-scrollbar rl-filter-chips" role="toolbar" aria-label="Quick filter review lots">
+        {[
+          { value: 'all', label: 'All Review', count: basePendingLots.length, tone: 'review' },
+          { value: 'main', label: 'Main / Single', count: basePendingLots.filter((x) => x.suitComponent !== 'dupatta').length, tone: 'all' },
+          { value: 'dupatta', label: 'Dupatta', count: basePendingLots.filter((x) => x.suitComponent === 'dupatta').length, tone: 'all' },
+          { value: 'revision', label: 'Bill Revised', count: basePendingLots.filter((x) => pendingRevisionIsReal(reportingPartyEdits[x.id])).length, tone: 'pending' },
+        ].map((chip) => {
+          const active = quickFilter === chip.value;
+          return (
+            <button
+              key={chip.value}
+              type="button"
+              aria-pressed={active}
+              className={`lot-status-chip lot-tone--${chip.tone}${active ? ' is-active' : ''}${!active && chip.count === 0 ? ' is-empty' : ''}`}
+              onClick={() => setQuickFilter(active && chip.value !== 'all' ? 'all' : chip.value)}
+            >
+              <span className="lot-status-chip-dot" aria-hidden="true" />
+              <span>{chip.label}</span>
+              <span className="lot-status-chip-count">{chip.count}</span>
+            </button>
+          );
+        })}
+      </div>
       </div>
 
       <div className="table-wrapper desktop-only-table">
@@ -503,20 +547,33 @@ export default function ReviewLots() {
                   </td>
                 </tr>
               ) : (
-                paginatedPendingLots.map((l) => {
+                paginatedPendingLots.map((l, idx) => {
                   const pe = reportingPartyEdits[l.id] || {};
                   const submittedLabel = formatReviewSubmittedAt(l, pe);
+                  const pairedChild = isPairedWithPrevious(paginatedPendingLots, idx);
+                  const tone = lotStatusTone(l.status);
                   return (
                     <tr
                       key={l.id}
                       id={`rl-lot-row-${l.id}`}
+                      className={`lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
                       style={
                         String(highlightLotId) === String(l.id)
                           ? { background: 'var(--warning-bg, #fef3c7)', boxShadow: 'inset 0 0 0 2px var(--warning, #f59e0b)' }
                           : undefined
                       }
                     >
-                      <td style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{l.lotNo || l.lotNumber}</td>
+                      <td style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span>{l.lotNo || l.lotNumber}</span>
+                          <LotKindBadge lot={l} compact />
+                          <span className={`lot-tone-pill lot-tone--${tone}`}>
+                            {adminStatusShortLabel(l.status)}
+                          </span>
+                        </div>
+                        {pairedChild && <div className="lot-pair-note">↳ Linked to Main Lot</div>}
+                        <LotAlertTags lot={l} showMissingParty={false} />
+                      </td>
                       <td style={{ whiteSpace: 'nowrap' }}>{l.designNo}</td>
                       <td style={{ whiteSpace: 'nowrap' }}>{l.colors || '—'}</td>
                       <td style={{ whiteSpace: 'nowrap' }}>{l.pieces || l.quantity || '—'}</td>
@@ -640,44 +697,46 @@ export default function ReviewLots() {
         {paginatedPendingLots.length === 0 ? (
           <EmptyState message="No lots are waiting for review" />
         ) : (
-          paginatedPendingLots.map((l) => {
+          paginatedPendingLots.map((l, idx) => {
             const pe = reportingPartyEdits[l.id] || {};
             const submittedLabel = formatReviewSubmittedAt(l, pe);
+            const pairedChild = isPairedWithPrevious(paginatedPendingLots, idx);
+            const tone = lotStatusTone(l.status);
             return (
-              <div key={l.id} id={`rl-lot-card-${l.id}`} className="review-mobile-card modern-lot-card animate-fade-in" style={String(highlightLotId) === String(l.id) ? { outline: '2px solid var(--warning, #f59e0b)' } : undefined}>
+              <div key={l.id} id={`rl-lot-card-${l.id}`} className={`review-mobile-card modern-lot-card lot-tone-card lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-card--dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''} animate-fade-in`} style={String(highlightLotId) === String(l.id) ? { outline: '2px solid var(--warning, #f59e0b)' } : undefined}>
                 <div className="rl-mob-header">
-                  <div className="rl-mob-lot-no">{l.lotNo || l.lotNumber}</div>
-                  <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--danger, #dc2626)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+                    <div className="rl-mob-lot-no">{l.lotNo || l.lotNumber}</div>
+                    <LotKindBadge lot={l} compact />
+                    <span className={`lot-tone-pill lot-tone--${tone}`}>
+                      {adminStatusShortLabel(l.status)}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--danger, #dc2626)', whiteSpace: 'nowrap' }}>
                     ₨{peBill(l.id, l).toLocaleString()}
                   </div>
                 </div>
-                <div className="pmc-body" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Design:</span>
-                    <span style={{ fontWeight: 600 }}>{l.designNo}</span>
+                <div className="pmc-body rl-mob-body" style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {pairedChild && <div className="lot-pair-note">↳ Linked to Main Lot</div>}
+                  <div className="pl-mob-meta-line" style={{ fontSize: 12.5 }}>
+                    <span className="meta-fabric">{l.designNo || '—'}</span>
+                    {' · '}
+                    <span>{l.colors || '—'} col</span>
+                    {' · '}
+                    <strong>{l.pieces || l.quantity || '—'} pcs</strong>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Color:</span>
-                    <span style={{ fontWeight: 600 }}>{l.colors || '—'}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Pieces:</span>
-                    <span style={{ fontWeight: 600 }}>{l.pieces || l.quantity || '—'}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 13 }}>
                     <span style={{ color: 'var(--text-secondary)' }}>Party:</span>
-                    <span style={{ fontWeight: 600 }}>{partyName(l.partyId, l.partyName)}</span>
+                    <span style={{ fontWeight: 600, textAlign: 'right' }}>{partyName(l.partyId, l.partyName)}</span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12.5 }}>
                     <span style={{ color: 'var(--text-secondary)' }}>Collection:</span>
-                    <span style={{ fontWeight: 600 }}>{businessName(l.businessOwnerId)}</span>
+                    <span style={{ fontWeight: 600, textAlign: 'right' }}>{businessName(l.businessOwnerId)}</span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5 }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Submitted:</span>
-                    <span style={{ fontWeight: 600, textAlign: 'right' }}>{submittedLabel || '—'}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13.5, marginTop: 4 }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Receipt:</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      {submittedLabel || '—'}
+                    </span>
                     <LazyReceiptThumb
                       lotId={l.id}
                       receipt={pe.receipt}
@@ -685,7 +744,7 @@ export default function ReviewLots() {
                       businessOwnerId={l.businessOwnerId}
                       lotLabel={l.lotNo || l.lotNumber}
                       onOpen={setReceiptPreview}
-                      emptyLabel="—"
+                      emptyLabel="No receipt"
                     />
                   </div>
                   {(pe.notes ||
@@ -737,11 +796,11 @@ export default function ReviewLots() {
                       ) : null}
                     </div>
                   )}
-                  <div style={{ display: 'flex', gap: '10px', marginTop: '16px' }}>
+                  <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
                     <button
                       type="button"
                       className="btn btn-ghost"
-                      style={{ flex: 1, padding: '10px', fontSize: 14, color: 'var(--danger, #b91c1c)', borderColor: 'var(--danger-bg, #fecaca)' }}
+                      style={{ flex: 1, padding: '8px 10px', fontSize: 13.5, color: 'var(--danger, #b91c1c)', borderColor: 'var(--danger-bg, #fecaca)' }}
                       disabled={busyId === l.id}
                       onClick={() => openReject(l)}
                     >
@@ -750,7 +809,7 @@ export default function ReviewLots() {
                     <button
                       type="button"
                       className="btn btn-success"
-                      style={{ flex: 1, padding: '10px', fontSize: 14 }}
+                      style={{ flex: 1, padding: '8px 10px', fontSize: 13.5 }}
                       disabled={busyId === l.id}
                       onClick={() => handleApprove(l)}
                     >
