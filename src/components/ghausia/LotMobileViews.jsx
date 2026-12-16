@@ -37,7 +37,7 @@ const getLotStatusDate = (lot) => {
   return rawDate ? formatDisplayDate(rawDate) : null;
 };
 
-export default function LotMobileViews({
+function LotMobileViews({
   filtered,
   paginatedLots,
   viewMode,
@@ -406,3 +406,5 @@ export default function LotMobileViews({
     </div>
   );
 }
+
+export default React.memo(LotMobileViews);

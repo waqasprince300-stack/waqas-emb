@@ -95,6 +95,69 @@ export function ownerSettledAmountForLot(lot, payments, primaryOwnerId = '') {
     .reduce((sum, p) => sum + Number(p.amount || 0), 0);
 }
 
+/**
+ * Build an O(1)-bucketed lookup `(lot, primaryOwnerIdOverride?) => number` over `payments`
+ * that returns the exact same sum as `ownerSettledAmountForLot` without scanning all payments per lot.
+ */
+export function createOwnerSettledAmountLookup(payments, defaultPrimaryOwnerId = '') {
+  const byCanon = new Map();
+  if (Array.isArray(payments)) {
+    for (const p of payments) {
+      if (
+        !p ||
+        p.type !== 'Paid' ||
+        String(p.party || '').trim().toLowerCase() !== 'owner' ||
+        !p.linkedLot
+      ) {
+        continue;
+      }
+      const rawLinked = String(p.linkedLot || '').trim();
+      const payIsDupattaHint =
+        /\(\s*(?:dupatta|d)\s*\)|-d(?:\s*\(rework\))?\s*$/i.test(rawLinked);
+      const payCanon = canonicalLotNoKey(
+        rawLinked,
+        payIsDupattaHint ? 'dupatta' : 'main'
+      );
+      if (!payCanon) continue;
+      let bucket = byCanon.get(payCanon);
+      if (!bucket) {
+        bucket = [];
+        byCanon.set(payCanon, bucket);
+      }
+      bucket.push(p);
+    }
+  }
+
+  return (lot, primaryOwnerIdOverride = defaultPrimaryOwnerId) => {
+    if (!lot || byCanon.size === 0) return 0;
+    const rawLotKey = lotKeyFromLot(lot);
+    const lotRaw = normalizeLotKey(String(rawLotKey).replace(/\s*\(rework\)\s*/i, ''));
+    const lotCanon = canonicalLotNoKey(rawLotKey, lot.suitComponent);
+    if (!lotRaw && !lotCanon) return 0;
+
+    let sum = 0;
+    const primaryBuckets = lotCanon ? byCanon.get(lotCanon) : null;
+    if (primaryBuckets) {
+      for (const p of primaryBuckets) {
+        if (paymentMatchesLot(p, lot, primaryOwnerIdOverride)) {
+          sum += Number(p.amount || 0);
+        }
+      }
+    }
+    if (lotRaw && lotRaw !== lotCanon) {
+      const altBuckets = byCanon.get(lotRaw);
+      if (altBuckets) {
+        for (const p of altBuckets) {
+          if (paymentMatchesLot(p, lot, primaryOwnerIdOverride)) {
+            sum += Number(p.amount || 0);
+          }
+        }
+      }
+    }
+    return sum;
+  };
+}
+
 /** Build a workspace+rework-aware lookup key for linked lot duplicate guards in Payments. */
 export function scopedLinkedLotKey(linkedLot, businessOwnerId = '') {
   const k = normalizeLotKey(linkedLot);

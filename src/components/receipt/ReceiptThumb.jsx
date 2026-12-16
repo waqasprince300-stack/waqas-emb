@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 /** @returns {'image'|'pdf'|'url'|'filename'|'none'} */
 export function receiptPreviewKind(receipt) {
@@ -8,6 +8,68 @@ export function receiptPreviewKind(receipt) {
   if (/^data:application\/pdf/i.test(s)) return 'pdf';
   if (/^https?:\/\//i.test(s)) return 'url';
   return 'filename';
+}
+
+function ThumbImg({ src, size }) {
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef(null);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [src]);
+
+  return (
+    <span
+      style={{
+        position: 'relative',
+        display: 'block',
+        width: size,
+        height: size,
+        borderRadius: 8,
+        overflow: 'hidden',
+        border: '1px solid var(--border)',
+        background: 'var(--primary-bg, #f3f4f6)',
+      }}
+    >
+      {!loaded && (
+        <span
+          aria-hidden
+          className="skeleton-box"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            borderRadius: 0,
+          }}
+        />
+      )}
+      <img
+        ref={imgRef}
+        src={src}
+        alt=""
+        width={size}
+        height={size}
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        onError={() => setLoaded(true)}
+        className="img-smooth-fade"
+        style={{
+          width: size,
+          height: size,
+          objectFit: 'cover',
+          display: 'block',
+          opacity: loaded ? 1 : 0,
+        }}
+      />
+    </span>
+  );
 }
 
 export default function ReceiptThumb({ receipt, lotId, lotLabel, onOpen, size = 44 }) {
@@ -40,18 +102,7 @@ export default function ReceiptThumb({ receipt, lotId, lotLabel, onOpen, size = 
         style={baseBtn}
         onClick={() => openPayload({ kind: 'image', src: receipt })}
       >
-        <img
-          src={receipt}
-          alt=""
-          style={{
-            width: size,
-            height: size,
-            objectFit: 'cover',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            display: 'block',
-          }}
-        />
+        <ThumbImg src={receipt} size={size} />
       </button>
     );
   }
@@ -79,19 +130,7 @@ export default function ReceiptThumb({ receipt, lotId, lotLabel, onOpen, size = 
         style={baseBtn}
         onClick={() => openPayload({ kind: 'url', src: receipt })}
       >
-        <img
-          src={receipt}
-          alt=""
-          style={{
-            width: size,
-            height: size,
-            objectFit: 'cover',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            display: 'block',
-            background: 'var(--primary-bg, #f3f4f6)',
-          }}
-        />
+        <ThumbImg src={receipt} size={size} />
       </button>
     );
   }

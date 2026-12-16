@@ -1,5 +1,4 @@
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { loadPdfLibs } from './loadPdfLibs';
 import { contactBalance, entriesForRunningBalance } from './personalKhataStorage';
 import { formatDisplayDateTime } from './dateFilters';
 
@@ -82,7 +81,8 @@ function drawFooterStrip(pdf, tagline) {
 /**
  * Build summary PDF (all contacts). Caller may .save() or preview.
  */
-export function buildPersonalKhataSummaryPdf(contacts, entries) {
+export async function buildPersonalKhataSummaryPdf(contacts, entries) {
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const _pageH = doc.internal.pageSize.getHeight();
@@ -155,7 +155,8 @@ export function buildPersonalKhataSummaryPdf(contacts, entries) {
 /**
  * Build single-contact ledger PDF.
  */
-export function buildContactLedgerPdf(contact, entries) {
+export async function buildContactLedgerPdf(contact, entries) {
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const _pageH = doc.internal.pageSize.getHeight();
@@ -254,20 +255,22 @@ export function previewPdfDocument(doc) {
   setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
 
-export function previewPersonalKhataSummaryPdf(contacts, entries) {
-  previewPdfDocument(buildPersonalKhataSummaryPdf(contacts, entries));
+export async function previewPersonalKhataSummaryPdf(contacts, entries) {
+  const doc = await buildPersonalKhataSummaryPdf(contacts, entries);
+  previewPdfDocument(doc);
 }
 
-export function previewContactLedgerPdf(contact, entries) {
-  previewPdfDocument(buildContactLedgerPdf(contact, entries));
+export async function previewContactLedgerPdf(contact, entries) {
+  const doc = await buildContactLedgerPdf(contact, entries);
+  previewPdfDocument(doc);
 }
 
-export function downloadPersonalKhataSummaryPdf(contacts, entries) {
-  const doc = buildPersonalKhataSummaryPdf(contacts, entries);
+export async function downloadPersonalKhataSummaryPdf(contacts, entries) {
+  const doc = await buildPersonalKhataSummaryPdf(contacts, entries);
   doc.save(`Personal_Khata_summary_${Date.now()}.pdf`);
 }
 
-export function downloadContactLedgerPdf(contact, entries) {
-  const doc = buildContactLedgerPdf(contact, entries);
+export async function downloadContactLedgerPdf(contact, entries) {
+  const doc = await buildContactLedgerPdf(contact, entries);
   doc.save(`Khata_${safeNameForFile(contact.name)}_${Date.now()}.pdf`);
 }

@@ -3,7 +3,7 @@ import Loader from '../Loader';
 import { useApp } from '../../context/AppContext';
 import { formatLakhCrore } from '../../utils/numberToWords';
 
-export default function SummaryCards({
+function SummaryCards({
   showSummaryCards,
   visibleLots,
   billable,
@@ -321,5 +321,7 @@ export default function SummaryCards({
     </div>
   );
 }
+
+export default React.memo(SummaryCards);
 
 

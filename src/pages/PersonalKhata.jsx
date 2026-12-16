@@ -22,6 +22,7 @@ import {
   loadKhataState,
   peekAnonymousKhataState,
   saveKhataState,
+  isKhataCacheTrimmed,
   newId,
   nowIso,
   contactBalance,
@@ -29,6 +30,11 @@ import {
   runningBalances,
   buildContactShareSnapshot,
 } from '../utils/personalKhataStorage';
+import {
+  approxBytesFromDataUrl,
+  compressImageDataUrl,
+  fileToFinalizedImage,
+} from '../utils/imageCompress';
 import { formatLakhCrore } from '../utils/numberToWords';
 import { buildContactLedgerPdf, downloadContactLedgerPdf } from '../utils/personalKhataPdf';
 import { buildKhataShareUrl } from '../utils/personalKhataShare';
@@ -42,6 +48,7 @@ import { useAuth } from '../context/AuthContext';
 import { apiService } from '../services/api';
 import { onDataChanged } from '../services/realtime';
 import { formatDisplayDateTime } from '../utils/dateFilters';
+import useDebounce from '../hooks/useDebounce';
 import './personalKhata.css';
 
 /** Ensure a khata state from any source has a valid business list + active id. */
@@ -94,83 +101,32 @@ function avatarColor(name) {
 /** Target max stored size (~150KB binary); larger images are compressed with canvas */
 const PK_IMAGE_TARGET_BYTES = 150 * 1024;
 
-function approxBytesFromDataUrl(dataUrl) {
-  const i = String(dataUrl || '').indexOf(',');
-  if (i === -1) return 0;
-  const b64 = dataUrl.slice(i + 1);
-  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
-  return (b64.length * 3) / 4 - pad;
-}
-
-function dataUrlToImage(dataUrl) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('image'));
-    img.src = dataUrl;
-  });
-}
-
-/** Resize + JPEG encode until under maxBytes (for localStorage). */
-async function compressImageDataUrl(dataUrl, maxBytes = PK_IMAGE_TARGET_BYTES) {
-  if (!dataUrl || !/^data:image\//i.test(dataUrl)) return dataUrl;
-  if (approxBytesFromDataUrl(dataUrl) <= maxBytes) return dataUrl;
-
-  let img;
-  try {
-    img = await dataUrlToImage(dataUrl);
-  } catch {
-    return dataUrl;
-  }
-
-  const mime = 'image/jpeg';
-  let maxEdge = Math.min(2048, Math.max(img.width, img.height));
-  let quality = 0.9;
-
-  const encode = (edge, q) => {
-    const long = Math.max(img.width, img.height);
-    const scale = Math.min(1, edge / long);
-    const tw = Math.max(1, Math.round(img.width * scale));
-    const th = Math.max(1, Math.round(img.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = tw;
-    canvas.height = th;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, tw, th);
-    ctx.drawImage(img, 0, 0, tw, th);
-    return canvas.toDataURL(mime, q);
-  };
-
-  let out = encode(maxEdge, quality);
-  for (let i = 0; i < 20 && approxBytesFromDataUrl(out) > maxBytes; i += 1) {
-    if (quality > 0.38) {
-      quality -= 0.06;
-      out = encode(maxEdge, quality);
-    } else {
-      maxEdge = Math.round(maxEdge * 0.82);
-      if (maxEdge < 280) break;
-      quality = 0.85;
-      out = encode(maxEdge, quality);
-    }
-  }
-  return out;
-}
-
 async function compressState(data) {
+  const origEntries = Array.isArray(data.entries) ? data.entries : [];
   let modified = false;
-  const newEntries = Array.isArray(data.entries) ? [...data.entries] : [];
-  for (let i = 0; i < newEntries.length; i++) {
-    const raw = newEntries[i];
+  let newEntries = origEntries;
+  for (let i = 0; i < origEntries.length; i += 1) {
+    const raw = origEntries[i];
     if (!raw) continue;
-    let e = { ...raw };
-    if (e.billImage && approxBytesFromDataUrl(e.billImage) > PK_IMAGE_TARGET_BYTES) {
-      e.billImage = await compressImageDataUrl(e.billImage, PK_IMAGE_TARGET_BYTES);
+    const needsBill = Boolean(raw.billImage && approxBytesFromDataUrl(raw.billImage) > PK_IMAGE_TARGET_BYTES);
+    const needsImg = Boolean(raw.imageUrl && approxBytesFromDataUrl(raw.imageUrl) > PK_IMAGE_TARGET_BYTES);
+    if (!needsBill && !needsImg) continue;
+    if (!modified) {
+      newEntries = [...origEntries];
       modified = true;
     }
-    if (e.imageUrl && approxBytesFromDataUrl(e.imageUrl) > PK_IMAGE_TARGET_BYTES) {
-      e.imageUrl = await compressImageDataUrl(e.imageUrl, PK_IMAGE_TARGET_BYTES);
-      modified = true;
+    const e = { ...raw };
+    if (needsBill) {
+      e.billImage = await compressImageDataUrl(e.billImage, {
+        maxBytes: PK_IMAGE_TARGET_BYTES,
+        maxEdge: 2048,
+      });
+    }
+    if (needsImg) {
+      e.imageUrl = await compressImageDataUrl(e.imageUrl, {
+        maxBytes: PK_IMAGE_TARGET_BYTES,
+        maxEdge: 2048,
+      });
     }
     newEntries[i] = e;
   }
@@ -400,11 +356,38 @@ export default function PersonalKhata({ standalone = false } = {}) {
           localStorage.getItem(`pk_pending_sync_${khataStorageScope}`) === '1';
         if (hasPendingSync) {
           try {
-            const localCached = loadKhataState(khataStorageScope);
+            let localCached = loadKhataState(khataStorageScope);
+            if (isKhataCacheTrimmed(khataStorageScope)) {
+              // Restore cloud bill images onto matching entries before pushing pending local edits.
+              const remote = await apiService.getPersonalKhata();
+              const remoteEntries = Array.isArray(remote?.entries) ? remote.entries : [];
+              const remoteImgById = new Map();
+              for (const re of remoteEntries) {
+                if (re?.id && (re.billImage || re.imageUrl)) {
+                  remoteImgById.set(re.id, { billImage: re.billImage, imageUrl: re.imageUrl });
+                }
+              }
+              localCached = {
+                ...localCached,
+                entries: (localCached.entries || []).map((le) => {
+                  if (!le?.id || le.billImage || le.imageUrl) return le;
+                  const imgs = remoteImgById.get(le.id);
+                  if (!imgs) return le;
+                  return {
+                    ...le,
+                    ...(imgs.billImage ? { billImage: imgs.billImage } : {}),
+                    ...(imgs.imageUrl ? { imageUrl: imgs.imageUrl } : {}),
+                  };
+                }),
+              };
+            }
             const compressed = await compressState(localCached);
             await apiService.savePersonalKhata(compressed);
             localStorage.removeItem(`pk_pending_sync_${khataStorageScope}`);
-            if (!cancelled) { setKhataHydrated(true); setSyncStatus('saved'); }
+            if (!cancelled) {
+              await applyState(compressed, true);
+              setSyncStatus('saved');
+            }
             return;
           } catch (syncErr) {
             console.warn('Could not push pending local changes to server:', syncErr);
@@ -567,8 +550,10 @@ export default function PersonalKhata({ standalone = false } = {}) {
     [contacts, contactId]
   );
 
+  const debouncedSearch = useDebounce(search, 200);
+
   const filteredContacts = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return scopedContacts.filter((c) => {
       if (!q) return true;
       return (
@@ -578,35 +563,50 @@ export default function PersonalKhata({ standalone = false } = {}) {
           .includes(q)
       );
     });
-  }, [scopedContacts, search]);
+  }, [scopedContacts, debouncedSearch]);
+
+  const contactSummaryById = useMemo(() => {
+    const map = new Map();
+    for (const e of scopedEntries) {
+      if (!e || !e.contactId) continue;
+      let cur = map.get(e.contactId);
+      if (!cur) {
+        cur = { given: 0, received: 0, net: 0, latestTs: 0 };
+        map.set(e.contactId, cur);
+      }
+      const n = Number(e.amount) || 0;
+      if (e.type === 'given') cur.given += n;
+      else cur.received += n;
+      cur.net = cur.given - cur.received;
+      const te = new Date(e.updatedAt || e.createdAt || 0).getTime();
+      if (te > cur.latestTs) cur.latestTs = te;
+    }
+    return map;
+  }, [scopedEntries]);
 
   const sortedContactList = useMemo(() => {
     const latestTs = (c) => {
-      let t = new Date(c.updatedAt || c.createdAt || 0).getTime();
-      for (const e of scopedEntries) {
-        if (e.contactId !== c.id) continue;
-        const te = new Date(e.updatedAt || e.createdAt || 0).getTime();
-        if (te > t) t = te;
-      }
-      return t;
+      const contactTs = new Date(c.updatedAt || c.createdAt || 0).getTime();
+      const entryTs = contactSummaryById.get(c.id)?.latestTs || 0;
+      return Math.max(contactTs, entryTs);
     };
     return [...filteredContacts].sort((a, b) => {
       const d = latestTs(b) - latestTs(a);
       if (d !== 0) return d;
       return String(b.id).localeCompare(String(a.id));
     });
-  }, [filteredContacts, scopedEntries]);
+  }, [filteredContacts, contactSummaryById]);
 
   const totals = useMemo(() => {
     let receivable = 0;
     let payable = 0;
     for (const c of scopedContacts) {
-      const { net } = contactBalance(c.id, scopedEntries);
+      const net = contactSummaryById.get(c.id)?.net || 0;
       if (net > 0) receivable += net;
       else if (net < 0) payable += -net;
     }
     return { receivable, payable };
-  }, [scopedContacts, scopedEntries]);
+  }, [scopedContacts, contactSummaryById]);
 
   const renderContactList = (activeId = null) => {
     if (sortedContactList.length === 0) {
@@ -624,7 +624,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
       );
     }
     return sortedContactList.map((c) => {
-      const { net } = contactBalance(c.id, scopedEntries);
+      const net = contactSummaryById.get(c.id)?.net || 0;
       const accent =
         net > 0
           ? 'pk-contact-accent--in'
@@ -1184,9 +1184,9 @@ export default function PersonalKhata({ standalone = false } = {}) {
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
-                  onClick={() => {
+                  onClick={async () => {
                     try {
-                      const doc = buildContactLedgerPdf(active, entries);
+                      const doc = await buildContactLedgerPdf(active, entries);
                       openPdfPreview(doc, `${active.name} — ledger`);
                     } catch (e) {
                       Swal.fire({ icon: 'error', text: String(e?.message || e) });
@@ -1210,9 +1210,9 @@ export default function PersonalKhata({ standalone = false } = {}) {
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
-                  onClick={() => {
+                  onClick={async () => {
                     try {
-                      downloadContactLedgerPdf(active, entries);
+                      await downloadContactLedgerPdf(active, entries);
                       Swal.fire({
                         toast: true,
                         icon: 'success',
@@ -1438,6 +1438,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
               <img
                 src={billLightboxSrc}
                 alt="Bill"
+                decoding="async"
                 style={{
                   maxWidth: '100%',
                   maxHeight: 'min(92vh, 900px)',
@@ -1920,30 +1921,30 @@ function EntryOverlay({
   onClose,
   onSave,
 }) {
+  const [imageProcessing, setImageProcessing] = useState(false);
   const title = type === 'given' ? 'Paid out — amount & note' : 'Received in — amount & note';
   const accent = type === 'given' ? 'var(--danger, #e11d48)' : 'var(--success, #059669)';
 
-  const handleImagePick = (e) => {
+  const handleImagePick = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        let s = String(reader.result || '');
-        const needsWork = approxBytesFromDataUrl(s) > PK_IMAGE_TARGET_BYTES;
-        if (needsWork || s.length > 2_800_000) {
-          s = await compressImageDataUrl(s, PK_IMAGE_TARGET_BYTES);
-        }
-        setFormBillImage(s);
-      } catch {
-        Swal.fire({ icon: 'error', title: 'Image error', text: 'Please try again.' });
-      }
-    };
-    reader.onerror = () => {
-      Swal.fire({ icon: 'error', title: 'Could not read file', text: 'Please try again.' });
-    };
-    reader.readAsDataURL(file);
+    if (!file || !file.type.startsWith('image/') || imageProcessing) return;
+    setImageProcessing(true);
+    try {
+      const processed = await fileToFinalizedImage(file, {
+        maxBytes: PK_IMAGE_TARGET_BYTES,
+        maxEdge: 2048,
+      });
+      setFormBillImage(processed);
+    } catch (err) {
+      Swal.fire({
+        icon: 'error',
+        title: 'Image error',
+        text: err?.message || 'Please try again.',
+      });
+    } finally {
+      setImageProcessing(false);
+    }
   };
 
   return (
@@ -1965,6 +1966,7 @@ function EntryOverlay({
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          if (imageProcessing) return;
           onSave();
         }}
         style={{
@@ -1985,6 +1987,7 @@ function EntryOverlay({
           type="file"
           accept="image/*"
           capture="environment"
+          disabled={imageProcessing}
           style={{ display: 'none' }}
           onChange={handleImagePick}
         />
@@ -1992,6 +1995,7 @@ function EntryOverlay({
           id="pk-khata-gallery"
           type="file"
           accept="image/*"
+          disabled={imageProcessing}
           style={{ display: 'none' }}
           onChange={handleImagePick}
         />
@@ -2152,7 +2156,9 @@ function EntryOverlay({
               color: 'var(--primary-light, #0369a1)',
               fontWeight: 700,
               fontSize: 13,
-              cursor: 'pointer',
+              cursor: imageProcessing ? 'wait' : 'pointer',
+              opacity: imageProcessing ? 0.6 : 1,
+              pointerEvents: imageProcessing ? 'none' : undefined,
               margin: 0,
             }}
           >
@@ -2174,13 +2180,20 @@ function EntryOverlay({
               color: 'var(--purple, #6b21a8)',
               fontWeight: 700,
               fontSize: 13,
-              cursor: 'pointer',
+              cursor: imageProcessing ? 'wait' : 'pointer',
+              opacity: imageProcessing ? 0.6 : 1,
+              pointerEvents: imageProcessing ? 'none' : undefined,
               margin: 0,
             }}
           >
             <ImageIcon size={18} strokeWidth={2.25} aria-hidden /> Gallery
           </label>
         </div>
+        {imageProcessing && (
+          <p style={{ margin: '0 0 12px', fontSize: 12, fontWeight: 600, color: 'var(--text-secondary, #475569)' }}>
+            Compressing image…
+          </p>
+        )}
         {formBillImage && /^data:image\//i.test(String(formBillImage)) ? (
           <div
             style={{
@@ -2195,7 +2208,15 @@ function EntryOverlay({
             <img
               src={formBillImage}
               alt="Bill preview"
-              style={{ display: 'block', width: '100%', maxHeight: 160, objectFit: 'cover' }}
+              loading="lazy"
+              decoding="async"
+              style={{
+                display: 'block',
+                width: '100%',
+                maxHeight: 160,
+                objectFit: 'cover',
+                background: 'var(--primary-bg, #f3f4f6)',
+              }}
             />
             <button
               type="button"
@@ -2233,9 +2254,10 @@ function EntryOverlay({
           <button
             type="submit"
             className="btn btn-primary"
+            disabled={imageProcessing}
             style={{ flex: 1, background: accent, borderColor: accent }}
           >
-            Save entry
+            {imageProcessing ? 'Processing image…' : 'Save entry'}
           </button>
         </div>
       </form>

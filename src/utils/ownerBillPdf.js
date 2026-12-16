@@ -1,5 +1,4 @@
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { loadPdfLibs } from './loadPdfLibs';
 
 const C = {
   ink: [15, 23, 42],
@@ -32,7 +31,8 @@ function fmtRs(amount) {
  * Build a clean, lightweight vector PDF for an Owner Bill using jsPDF + autoTable.
  * Supports `pageSize`: `'a4'` (210x297mm) or `'a5'` (148x210mm mobile-friendly).
  */
-export function buildOwnerBillPdf(billData, options = {}) {
+export async function buildOwnerBillPdf(billData, options = {}) {
+  const { jsPDF, autoTable } = await loadPdfLibs();
   const isA5 = options.pageSize === 'a5';
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -320,8 +320,39 @@ export function buildOwnerBillPdf(billData, options = {}) {
     });
   }
 
+  const postSettlements = (Array.isArray(billData.postBillSettlements) ? billData.postBillSettlements : [])
+    .filter((s) => Number(s?.amount || 0) > 0);
+  const hasPostBill = postSettlements.length > 0;
+  if (hasPostBill) {
+    const issuedNet =
+      billData.issuedNetPayable != null
+        ? Number(billData.issuedNetPayable)
+        : Number(billData.grandTotalBaqaya || 0) + Number(billData.totalPostBillSettled || 0);
+    summaryRows.push({
+      label: '= Issued Bill Total:',
+      value: `${issuedNet < 0 ? '-' : ''}${fmtRs(issuedNet)}`,
+      bold: true,
+      topRule: true,
+      color: C.ink,
+    });
+    for (const ps of postSettlements) {
+      const isClaim = String(ps?.kind || '').toLowerCase() === 'claim';
+      const dateStr = ps?.date ? String(ps.date).slice(0, 10) : '';
+      const cleanNote = String(ps?.note || '').trim();
+      const detail = [dateStr, cleanNote].filter(Boolean).join(' · ');
+      const prefix = isClaim ? '- Claim on Bill' : '- Cash on Bill';
+      summaryRows.push({
+        label: detail ? `${prefix} (${detail}):` : `${prefix}:`,
+        value: `-${fmtRs(ps.amount)}`,
+        bold: true,
+        color: isClaim ? C.red : C.emerald,
+      });
+    }
+  }
+
   const baqaya = Number(billData.grandTotalBaqaya || 0);
-  const netLabel = baqaya < 0 ? '= NET ADVANCE' : '= NET PAYABLE';
+  const netLabel =
+    baqaya < 0 ? '= NET ADVANCE' : hasPostBill ? '= CLOSING BALANCE' : '= NET PAYABLE';
   const netValOnly = fmtRs(baqaya);
   const netFullRight = billData.lakhCroreText
     ? `(${billData.lakhCroreText}) ${netValOnly}`
@@ -420,8 +451,8 @@ export function buildOwnerBillPdf(billData, options = {}) {
   return doc;
 }
 
-export function downloadOwnerBillPdf(billData, options = {}) {
-  const doc = buildOwnerBillPdf(billData, options);
+export async function downloadOwnerBillPdf(billData, options = {}) {
+  const doc = await buildOwnerBillPdf(billData, options);
   const biz = safeFileSegment(billData?.header?.businessName || 'Bill', 'Bill');
   const party = safeFileSegment(billData?.ownerName || 'Party', 'Party');
   const billNum = String(billData?.billNo || 1).trim();

@@ -11,7 +11,7 @@ import {
  * Quick status filter chips (one tap, with counts). Scrolls sideways on mobile.
  * options: [{ value, label, count }] — value 'All' clears the status filter.
  */
-export function LotStatusChips({ options = [], value = 'All', onChange, ariaLabel = 'Filter lots by status' }) {
+export const LotStatusChips = React.memo(function LotStatusChips({ options = [], value = 'All', onChange, ariaLabel = 'Filter lots by status' }) {
   return (
     <div className="lot-status-chips hide-scrollbar" role="toolbar" aria-label={ariaLabel}>
       {options.map((opt) => {
@@ -34,10 +34,10 @@ export function LotStatusChips({ options = [], value = 'All', onChange, ariaLabe
       })}
     </div>
   );
-}
+});
 
 /** Solid Main Lot / Dupatta badge for 3-piece suits. Renders nothing for plain lots. */
-export function LotKindBadge({ lot, onClick, compact = false }) {
+export const LotKindBadge = React.memo(function LotKindBadge({ lot, onClick, compact = false }) {
   const kind = lotKind(lot);
   if (!kind) return null;
   const label = kind === 'dupatta' ? 'Dupatta' : 'Main Lot';
@@ -50,13 +50,13 @@ export function LotKindBadge({ lot, onClick, compact = false }) {
     );
   }
   return <span className={className}>{label}</span>;
-}
+});
 
 /**
  * Attention tags: how long a lot has been with the party (red after the overdue limit)
  * and pending lots that still need a party.
  */
-export function LotAlertTags({ lot, withPartyStatus = null, partyView = false, showMissingParty = true }) {
+export const LotAlertTags = React.memo(function LotAlertTags({ lot, withPartyStatus = null, partyView = false, showMissingParty = true }) {
   const age = dispatchAgeInfo(lot, { withPartyStatus });
   const missingParty = showMissingParty && !partyView && isPendingWithoutParty(lot);
   if (!age && !missingParty) return null;
@@ -82,4 +82,4 @@ export function LotAlertTags({ lot, withPartyStatus = null, partyView = false, s
       )}
     </div>
   );
-}
+});

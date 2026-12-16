@@ -8,7 +8,7 @@ import { workspaceDisplayTitleForLot } from '../../utils/businessWorkspace';
 import { LotKindBadge } from '../lots/LotVisuals';
 import { isPairedWithPrevious, pairLinkedLots } from '../../utils/lotStatusVisuals';
 
-export default function BillableSection({
+function BillableSection({
   billable,
   billableTotal,
   viewAllWorkspaces = false,
@@ -562,3 +562,5 @@ export default function BillableSection({
     </div>
   );
 }
+
+export default React.memo(BillableSection);

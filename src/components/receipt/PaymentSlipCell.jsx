@@ -301,6 +301,7 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
               <img
                 src={loaded}
                 alt="Payment Slip"
+                decoding="async"
                 style={{
                   maxWidth: '100%',
                   maxHeight: '70vh',
@@ -309,6 +310,7 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
                   display: 'block',
                   margin: '0 auto',
                   boxShadow: '0 4px 14px rgba(0,0,0,0.15)',
+                  background: 'var(--primary-bg, #f3f4f6)',
                 }}
               />
             )}
@@ -430,6 +432,7 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
                   <img
                     src={uploadingSlip}
                     alt="Preview"
+                    decoding="async"
                     style={{
                       maxWidth: '100%',
                       maxHeight: '320px',
@@ -437,6 +440,7 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
                       borderRadius: 8,
                       display: 'block',
                       margin: '0 auto',
+                      background: 'var(--primary-bg, #f3f4f6)',
                     }}
                   />
                 )}

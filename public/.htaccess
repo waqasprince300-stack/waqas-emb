@@ -16,3 +16,10 @@
     Header set Expires "0"
   </IfModule>
 </FilesMatch>
+
+# Long-term immutable cache for content-hashed CRA static build assets
+<FilesMatch "\.[0-9a-f]{8,}\.(chunk\.)?(js|css|png|jpg|jpeg|webp|gif|svg|woff2?)$">
+  <IfModule mod_headers.c>
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </IfModule>
+</FilesMatch>

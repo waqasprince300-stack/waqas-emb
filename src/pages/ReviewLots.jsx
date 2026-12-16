@@ -19,6 +19,7 @@ import {
   ownerSettledAmountForLot,
 } from '../utils/lotKeyHelpers';
 import useDebounce from '../hooks/useDebounce';
+import useIsMobile from '../hooks/useIsMobile';
 import { LotKindBadge, LotAlertTags } from '../components/lots/LotVisuals';
 import { lotStatusTone, adminStatusShortLabel, pairLinkedLots, isPairedWithPrevious } from '../utils/lotStatusVisuals';
 
@@ -72,6 +73,7 @@ function isStaleLotApprovalError(e) {
 }
 
 export default function ReviewLots() {
+  const isMobile = useIsMobile();
   const [searchParams, setSearchParams] = useSearchParams();
   const deepLinkAppliedRef = useRef('');
   const [highlightLotId, setHighlightLotId] = useState(null);
@@ -98,8 +100,22 @@ export default function ReviewLots() {
   const [rejectReason, setRejectReason] = useState('');
   const [receiptPreview, setReceiptPreview] = useState(null);
 
-  const businessName = (bizId) =>
-    businessOwners.find((b) => String(b.id ?? b._id) === String(bizId || ''))?.name || '—';
+  const businessNameById = useMemo(() => {
+    const map = new Map();
+    for (const b of businessOwners) {
+      const bid = String(b?.id ?? b?._id ?? '').trim();
+      if (bid && !map.has(bid)) map.set(bid, b.name);
+    }
+    return map;
+  }, [businessOwners]);
+
+  const businessName = useCallback(
+    (bizId) => {
+      const key = String(bizId || '').trim();
+      return (key && businessNameById.get(key)) || '—';
+    },
+    [businessNameById]
+  );
 
   const partyNameById = useMemo(() => {
     const map = new Map();
@@ -521,6 +537,7 @@ export default function ReviewLots() {
       </div>
       </div>
 
+      {!isMobile ? (
       <div className="table-wrapper desktop-only-table">
         <div className="table-scroll">
           <table className="ledger-table">
@@ -692,7 +709,7 @@ export default function ReviewLots() {
           </table>
         </div>
       </div>
-
+      ) : (
       <div className="mobile-only-review-cards">
         {paginatedPendingLots.length === 0 ? (
           <EmptyState message="No lots are waiting for review" />
@@ -822,6 +839,7 @@ export default function ReviewLots() {
           })
         )}
       </div>
+      )}
 
       {pendingLots.length > PAGE_SIZE && (
         <PaginationFooter
@@ -895,7 +913,22 @@ export default function ReviewLots() {
             </button>
           }
         >
-          <img src={receiptPreview.src} alt="" style={{ maxWidth: '100%', borderRadius: 8 }} />
+          <img
+            src={receiptPreview.src}
+            alt="Receipt"
+            decoding="async"
+            style={{
+              maxWidth: '100%',
+              maxHeight: '78vh',
+              width: 'auto',
+              height: 'auto',
+              objectFit: 'contain',
+              display: 'block',
+              margin: '0 auto',
+              borderRadius: 8,
+              background: 'var(--primary-bg, #f3f4f6)',
+            }}
+          />
         </Modal>
       )}
       {receiptPreview?.kind === 'pdf' && (

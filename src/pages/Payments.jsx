@@ -1,14 +1,20 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import Swal from 'sweetalert2';
 import { useLocation } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { apiService } from '../services/api';
+import { clearOwnerBillsSessionCache } from '../utils/ownerBillCache';
+import { billBelongsToWorkspace, sortOwnerBillsNewestFirst } from '../utils/ownerBillDefaults';
 import { Modal, FormGroup, EmptyState, SearchBar, PaginationFooter } from '../components/UI';
 import Loader from '../components/Loader';
 import LoaderDashboard from '../components/LoaderDashboard';
 import ImageUploader from '../components/ImageUploader';
-import OwnerLedgerModal from '../components/ledger/OwnerLedgerModal';
 import WorkspaceChooserModal from '../components/ledger/WorkspaceChooserModal';
+
+const OwnerLedgerModal = lazy(() =>
+  import(/* webpackChunkName: "owner-ledger-modal" */ '../components/ledger/OwnerLedgerModal')
+);
 import PaymentSlipCell from '../components/receipt/PaymentSlipCell';
 import {
   compareRowsByUpdatedNewestFirst,
@@ -33,6 +39,7 @@ import {
   scopedLinkedLotKey,
 } from '../utils/lotKeyHelpers';
 import useDebounce from '../hooks/useDebounce';
+import useIsMobile from '../hooks/useIsMobile';
 import { numberToWords, formatLakhCrore } from '../utils/numberToWords';
 
 /** Admin-approved / billable lot for party statement (mirrors Party Ledger “completed” side). */
@@ -161,7 +168,59 @@ const paymentToast = (icon, title) => {
   });
 };
 
+const MobileStickyRecordAction = React.memo(function MobileStickyRecordAction({ onRecordClick }) {
+  const [isScrolling, setIsScrolling] = useState(false);
+  const isScrollingRef = useRef(false);
+  const scrollTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    const handleScroll = () => {
+      if (typeof window !== 'undefined' && window.innerWidth > 768) return;
+      if (!isScrollingRef.current) {
+        isScrollingRef.current = true;
+        setIsScrolling(true);
+      }
+      if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
+      scrollTimeoutRef.current = setTimeout(() => {
+        isScrollingRef.current = false;
+        setIsScrolling(false);
+      }, 400);
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
+    };
+  }, []);
+
+  return (
+    <div className={`mobile-only-sticky-action ${isScrolling ? 'is-scrolling' : ''}`}>
+      <button
+        className="btn btn-success"
+        style={{ width: '100%', boxShadow: '0 4px 12px rgba(21, 128, 61, 0.3)' }}
+        onClick={onRecordClick}
+      >
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          style={{ marginRight: 6 }}
+        >
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+        Record Payment
+      </button>
+    </div>
+  );
+});
+
 export default function Payments() {
+  const isMobile = useIsMobile();
   const location = useLocation();
   const {
     payments,
@@ -169,11 +228,15 @@ export default function Payments() {
     reportingLots,
     addPayment,
     deletePayment,
+    applyPaymentPatchedLocally,
     ghausiaLots,
     parties,
     initialDataLoading,
     businessOwners,
     activeBusinessOwnerId,
+    reportingOwnerBills,
+    applyOwnerBillSavedLocally,
+    replaceWorkspaceOwnerBills,
     partyCrossPayments,
     partyCrossLots,
     partyCrossPartyEdits,
@@ -199,6 +262,7 @@ export default function Payments() {
     date: '',
     note: '',
     linkedLot: '',
+    settleBillId: '',
     ownerWorkspaceId: '',
     receipt: '',
   });
@@ -213,34 +277,25 @@ export default function Payments() {
       setModal(true);
     }
   }, [location.search]);
-  const [isScrolling, setIsScrolling] = useState(false);
-  const isScrollingRef = useRef(false);
-  const scrollTimeoutRef = useRef(null);
   const [showSummaryCards, setShowSummaryCards] = useState(() => {
     return localStorage.getItem('hidePaymentsSummary') !== 'true';
   });
 
-  useEffect(() => {
-    if (!isAdmin) return undefined;
-    const handleScroll = () => {
-      if (typeof window !== 'undefined' && window.innerWidth > 768) return;
-      if (!isScrollingRef.current) {
-        isScrollingRef.current = true;
-        setIsScrolling(true);
-      }
-      if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
-      scrollTimeoutRef.current = setTimeout(() => {
-        isScrollingRef.current = false;
-        setIsScrolling(false);
-      }, 400);
-    };
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => {
-      window.removeEventListener('scroll', handleScroll);
-      if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
-    };
-  }, [isAdmin]);
+  const handleOpenNewPayment = useCallback(() => {
+    setErrors({});
+    setForm({
+      type: 'Received',
+      amount: '',
+      party: 'Owner',
+      date: '',
+      note: '',
+      linkedLot: '',
+      settleBillId: '',
+      ownerWorkspaceId: activeBusinessOwnerId || '',
+      receipt: '',
+    });
+    setModal(true);
+  }, [activeBusinessOwnerId]);
 
   const visibleDbPayments = useMemo(() => {
     if (!isParty) return reportingPayments.filter((p) => p.type !== 'Tally');
@@ -610,6 +665,18 @@ export default function Payments() {
       .toLowerCase()
       .trim() === 'owner';
 
+  const settleableOwnerBills = useMemo(() => {
+    if (!isAdmin || !businessCollectionRequired) return [];
+    const targetBiz = String(form.ownerWorkspaceId || '').trim();
+    if (!targetBiz) return [];
+    const primaryOwnerId = businessOwners[0] ? String(businessOwners[0].id || businessOwners[0]._id || '') : '';
+    const isPrimary = primaryOwnerId === targetBiz;
+    const finalized = (reportingOwnerBills || []).filter(
+      (b) => b && b.status !== 'draft' && billBelongsToWorkspace(b, targetBiz, { isPrimary })
+    );
+    return sortOwnerBillsNewestFirst(finalized).slice(0, 20);
+  }, [isAdmin, businessCollectionRequired, form.ownerWorkspaceId, businessOwners, reportingOwnerBills]);
+
   const validateForm = () => {
     const newErrors = {};
     const numAmt = Number(form.amount);
@@ -685,7 +752,51 @@ export default function Payments() {
         linkedLot: form.linkedLot || '',
         receipt: form.receipt || '',
       };
-      await addPayment(payload, { businessOwnerId: targetBiz });
+      const createdPayment = await addPayment(payload, { businessOwnerId: targetBiz });
+      const createdPayId = String(createdPayment?.id || createdPayment?._id || '').trim();
+      const targetBillId =
+        isAdmin && businessCollectionRequired ? String(form.settleBillId || '').trim() : '';
+
+      let settledBillNo = null;
+      let settlementFailedMsg = '';
+      if (targetBillId && createdPayId) {
+        try {
+          const settleRes = await apiService.addOwnerBillSettlement(
+            targetBillId,
+            {
+              paymentId: createdPayId,
+              kind: 'cash',
+              date: form.date,
+              amount: Number(form.amount),
+              note: form.note || '',
+            },
+            targetBiz
+          );
+          clearOwnerBillsSessionCache(targetBiz);
+          if (settleRes?.bill) {
+            settledBillNo = settleRes.bill.billNo;
+            applyOwnerBillSavedLocally?.({
+              ...settleRes.bill,
+              businessOwnerId: settleRes.bill.businessOwnerId || targetBiz,
+            });
+          }
+          if (settleRes?.payment) {
+            applyPaymentPatchedLocally?.(settleRes.payment);
+          }
+          if (Array.isArray(settleRes?.cascadedBillNos) && settleRes.cascadedBillNos.length > 0) {
+            apiService
+              .getOwnerBills(targetBiz)
+              .then((res) => {
+                if (Array.isArray(res?.bills)) replaceWorkspaceOwnerBills?.(targetBiz, res.bills);
+              })
+              .catch(() => {});
+          }
+        } catch (settleErr) {
+          settlementFailedMsg =
+            settleErr?.message || 'Payment save ho gayi, magar bill par link nahi ho saki.';
+        }
+      }
+
       setForm({
         type: 'Received',
         amount: '',
@@ -693,12 +804,19 @@ export default function Payments() {
         date: '',
         note: '',
         linkedLot: '',
+        settleBillId: '',
         ownerWorkspaceId: activeBusinessOwnerId || '',
         receipt: '',
       });
       setErrors({});
       setModal(false);
-      paymentToast('success', 'Payment saved successfully');
+      if (settlementFailedMsg) {
+        paymentToast('warning', `Payment saved, lekin bill link nahi hua: ${settlementFailedMsg}`);
+      } else if (settledBillNo) {
+        paymentToast('success', `Payment saved & Bill #${settledBillNo} par settle ho gayi!`);
+      } else {
+        paymentToast('success', 'Payment saved successfully');
+      }
     } catch (err) {
       paymentToast('error', 'Payment could not be saved. Please try again.');
     } finally {
@@ -764,6 +882,7 @@ export default function Payments() {
       date: '',
       note: '',
       linkedLot: '',
+      settleBillId: '',
       ownerWorkspaceId: activeBusinessOwnerId || '',
       receipt: '',
     });
@@ -972,41 +1091,8 @@ export default function Payments() {
       </div>
     </div>
 
-      {isAdmin && (
-        <div className={`mobile-only-sticky-action ${isScrolling ? 'is-scrolling' : ''}`}>
-          <button
-            className="btn btn-success"
-            style={{ width: '100%', boxShadow: '0 4px 12px rgba(21, 128, 61, 0.3)' }}
-            onClick={() => {
-              setErrors({});
-              setForm({
-                type: 'Received',
-                amount: '',
-                party: 'Owner',
-                date: '',
-                note: '',
-                linkedLot: '',
-                ownerWorkspaceId: activeBusinessOwnerId || '',
-                receipt: '',
-              });
-              setModal(true);
-            }}
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              style={{ marginRight: 6 }}
-            >
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            Record Payment
-          </button>
-        </div>
+      {isAdmin && isMobile && (
+        <MobileStickyRecordAction onRecordClick={handleOpenNewPayment} />
       )}
 
       {/* Summary */}
@@ -1345,7 +1431,8 @@ export default function Payments() {
 
       <div ref={listTopRef} />
 
-      {/* Table for Desktop & Tablet */}
+      {/* Table for Desktop & Tablet OR Mobile Card List — never double-mounted */}
+      {!isMobile ? (
       <div className="table-wrapper desktop-only-table">
         <div className="table-scroll">
           <table className="fixed-grid-table payments-table">
@@ -1559,17 +1646,26 @@ export default function Payments() {
                           <div
                             style={{
                               fontSize: 10.5,
-                              color: '#3b82f6',
+                              color: p.billSettlementStage === 'post_bill' ? '#15803d' : '#3b82f6',
                               marginTop: 3,
                               fontWeight: 700,
-                              background: 'rgba(59, 130, 246, 0.1)',
-                              border: '1px solid rgba(59, 130, 246, 0.28)',
+                              background:
+                                p.billSettlementStage === 'post_bill'
+                                  ? 'rgba(21, 128, 61, 0.1)'
+                                  : 'rgba(59, 130, 246, 0.1)',
+                              border: `1px solid ${
+                                p.billSettlementStage === 'post_bill'
+                                  ? 'rgba(21, 128, 61, 0.3)'
+                                  : 'rgba(59, 130, 246, 0.28)'
+                              }`,
                               display: 'inline-block',
                               padding: '1px 6px',
                               borderRadius: 999,
                             }}
                           >
-                            🧾 Bill #{p.billedInBillNo}
+                            {p.billSettlementStage === 'post_bill'
+                              ? `💵 Bill #${p.billedInBillNo} (Post-Bill)`
+                              : `🧾 Bill #${p.billedInBillNo}`}
                           </div>
                         )}
                       </td>
@@ -1658,8 +1754,7 @@ export default function Payments() {
           </table>
         </div>
       </div>
-
-      {/* Mobile Card List — zero horizontal scroll */}
+      ) : (
       <div className="mobile-only-payment-cards">
         {filtered.length === 0 ? (
           <EmptyState message="No payment records found" />
@@ -1810,17 +1905,26 @@ export default function Payments() {
                       <div
                         style={{
                           fontSize: 10.5,
-                          color: '#3b82f6',
+                          color: p.billSettlementStage === 'post_bill' ? '#15803d' : '#3b82f6',
                           marginTop: 4,
                           fontWeight: 700,
-                          background: 'rgba(59, 130, 246, 0.1)',
-                          border: '1px solid rgba(59, 130, 246, 0.28)',
+                          background:
+                            p.billSettlementStage === 'post_bill'
+                              ? 'rgba(21, 128, 61, 0.1)'
+                              : 'rgba(59, 130, 246, 0.1)',
+                          border: `1px solid ${
+                            p.billSettlementStage === 'post_bill'
+                              ? 'rgba(21, 128, 61, 0.3)'
+                              : 'rgba(59, 130, 246, 0.28)'
+                          }`,
                           display: 'inline-block',
                           padding: '1px 7px',
                           borderRadius: 999,
                         }}
                       >
-                        🧾 Bill #{p.billedInBillNo}
+                        {p.billSettlementStage === 'post_bill'
+                          ? `💵 Bill #${p.billedInBillNo} (Post-Bill)`
+                          : `🧾 Bill #${p.billedInBillNo}`}
                       </div>
                     )}
                   </div>
@@ -1864,6 +1968,7 @@ export default function Payments() {
           })
         )}
       </div>
+      )}
       <PaginationFooter
         currentPage={safeCurrentPage}
         totalPages={totalPages}
@@ -1923,6 +2028,7 @@ export default function Payments() {
                     type: newType,
                     party: newType === 'Received' ? 'Owner' : '',
                     linkedLot: '',
+                    settleBillId: '',
                     amount: '',
                     ownerWorkspaceId:
                       newType === 'Received' && isAdmin ? activeBusinessOwnerId || '' : '',
@@ -1949,6 +2055,7 @@ export default function Payments() {
                       ...f,
                       party: v,
                       linkedLot: '',
+                      settleBillId: '',
                       amount: '',
                       ownerWorkspaceId: isAdmin
                         ? v === 'Owner'
@@ -2024,6 +2131,7 @@ export default function Payments() {
                       ...f,
                       ownerWorkspaceId: e.target.value,
                       linkedLot: '',
+                      settleBillId: '',
                       amount: '',
                     }));
                     setErrors((prev) => ({
@@ -2065,6 +2173,39 @@ export default function Payments() {
                 </span>
               </FormGroup>
             )}
+            {isAdmin && businessCollectionRequired && form.ownerWorkspaceId && (
+              <FormGroup label="Settle Against Bill # (Optional)">
+                <select
+                  className="form-select"
+                  value={form.settleBillId}
+                  onChange={(e) => {
+                    const nextBillId = e.target.value;
+                    setForm((f) => ({
+                      ...f,
+                      settleBillId: nextBillId,
+                      linkedLot: nextBillId ? '' : f.linkedLot,
+                    }));
+                  }}
+                >
+                  <option value="">None — Agle bill mein adjust hogi</option>
+                  {settleableOwnerBills.map((b) => (
+                    <option key={b.id || b._id} value={b.id || b._id}>
+                      Bill #{b.billNo} ({formatDisplayDate(b.date)}) — Baqaya Rs {Number(b.grandTotalBaqaya || 0).toLocaleString()}
+                    </option>
+                  ))}
+                </select>
+                <span
+                  style={{
+                    color: 'var(--text-muted)',
+                    fontSize: 11,
+                    marginTop: 4,
+                    display: 'block',
+                  }}
+                >
+                  Agar yeh cash kisi finalize bill par mili hai to woh bill select karein — us bill ka Closing Baqaya kam ho jayega aur agle bill mein dobara nahi aayegi.
+                </span>
+              </FormGroup>
+            )}
             <FormGroup label="Linked Lot (optional)">
               <select
                 className={`form-select${errors.linkedLot ? ' input-error' : ''}`}
@@ -2096,6 +2237,7 @@ export default function Payments() {
                   setForm((f) => ({
                     ...f,
                     linkedLot: v,
+                    settleBillId: v ? '' : f.settleBillId,
                     amount: v && bill > 0 ? String(bill) : v ? '' : '',
                   }));
                   setErrors((p) => ({
@@ -2105,6 +2247,7 @@ export default function Payments() {
                   }));
                 }}
                 disabled={
+                  Boolean(form.settleBillId) ||
                   (form.type === 'Paid' && !form.party) ||
                   (form.type === 'Received' && isAdmin && !String(form.ownerWorkspaceId || '').trim())
                 }
@@ -2324,19 +2467,30 @@ export default function Payments() {
         />
       )}
       {showOwnerLedger && (ledgerOwnerId || ownerNameFilter !== 'All') && (
-        <OwnerLedgerModal
-          ownerId={ledgerOwnerId || ownerNameFilter}
-          ownerName={businessOwnerDisplayName(
-            businessOwners.find((o) => String(o.id ?? o._id) === String(ledgerOwnerId || ownerNameFilter))
-          )}
-          payments={reportingPayments}
-          lots={reportingLots}
-          workspaceOptions={ledgerWorkspaceOptions}
-          onSwitchOwner={(nextId) => setLedgerOwnerId(String(nextId || ''))}
-          primaryOwnerId={String(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '')}
-          onRefresh={() => refreshData?.({ force: true })}
-          onClose={() => setShowOwnerLedger(false)}
-        />
+        <Suspense
+          fallback={
+            <div
+              className="modal-overlay"
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200 }}
+            >
+              <LoaderDashboard height={28} width={28} />
+            </div>
+          }
+        >
+          <OwnerLedgerModal
+            ownerId={ledgerOwnerId || ownerNameFilter}
+            ownerName={businessOwnerDisplayName(
+              businessOwners.find((o) => String(o.id ?? o._id) === String(ledgerOwnerId || ownerNameFilter))
+            )}
+            payments={reportingPayments}
+            lots={reportingLots}
+            workspaceOptions={ledgerWorkspaceOptions}
+            onSwitchOwner={(nextId) => setLedgerOwnerId(String(nextId || ''))}
+            primaryOwnerId={String(businessOwners?.[0]?.id ?? businessOwners?.[0]?._id ?? '')}
+            onRefresh={() => refreshData?.({ force: true })}
+            onClose={() => setShowOwnerLedger(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

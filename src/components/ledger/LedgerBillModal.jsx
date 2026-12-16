@@ -27,7 +27,14 @@ export default function LedgerBillModal({
           <img
             src={receiptPreview.url}
             alt="Bill Receipt"
-            style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: 8, objectFit: 'contain' }}
+            decoding="async"
+            style={{
+              maxWidth: '100%',
+              maxHeight: '70vh',
+              borderRadius: 8,
+              objectFit: 'contain',
+              background: 'var(--primary-bg, #f3f4f6)',
+            }}
           />
         )}
       </div>

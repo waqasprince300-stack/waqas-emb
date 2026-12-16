@@ -18,6 +18,20 @@ const routeLoaders = {
 
 const preloadedSet = new Set();
 
+function getConnectionInfo() {
+  if (typeof navigator === 'undefined') return null;
+  return navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+}
+
+/** True when Data Saver is enabled or network effectiveType is 2g / slow-2g. */
+export function shouldSkipBackgroundPreload() {
+  const conn = getConnectionInfo();
+  if (!conn) return false;
+  if (conn.saveData) return true;
+  const eff = String(conn.effectiveType || '').toLowerCase();
+  return eff === 'slow-2g' || eff === '2g';
+}
+
 /**
  * Preload a specific route chunk by path.
  * Safe to call multiple times; executes only once per path.
@@ -25,6 +39,7 @@ const preloadedSet = new Set();
  */
 export function preloadRoute(path) {
   if (!path || typeof path !== 'string') return;
+  if (getConnectionInfo()?.saveData) return;
 
   // Extract path without query parameters or hash
   const cleanPath = path.split('?')[0].split('#')[0];
@@ -43,6 +58,8 @@ export function preloadRoute(path) {
  * Preload role-appropriate application routes during browser idle time so tab switches feel instantaneous.
  */
 export function preloadCoreRoutes(role = '') {
+  if (shouldSkipBackgroundPreload()) return;
+
   const corePaths =
     role === 'super_admin'
       ? ['/super-admin/pending-admins', '/personal-khata']
@@ -60,8 +77,10 @@ export function preloadCoreRoutes(role = '') {
           ];
 
   const schedulePreload = () => {
+    if (shouldSkipBackgroundPreload()) return;
     let index = 0;
     const loadNext = () => {
+      if (shouldSkipBackgroundPreload()) return;
       if (index >= corePaths.length) return;
       const path = corePaths[index++];
       preloadRoute(path);

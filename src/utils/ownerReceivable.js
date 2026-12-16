@@ -212,6 +212,10 @@ export function computeWorkspaceOwnerReceivable({
       const pid = String(pr.paymentId || pr._id || pr.id || '').trim();
       if (pid) settledPaymentIds.add(pid);
     });
+    (b.postBillSettlements || []).forEach((ps) => {
+      const pid = String(ps.paymentId || '').trim();
+      if (pid) settledPaymentIds.add(pid);
+    });
   });
 
   const freshReceivedRows = (payments || []).filter((p) => {

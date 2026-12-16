@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Routes, Route, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { AppProvider, useApp, useAppStatus } from './context/AppContext';
+import { AppProvider, useApp, useAppStatus, useBackgroundRefreshing } from './context/AppContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Sidebar from './components/Sidebar';
 import LoaderDashboard from './components/LoaderDashboard';
@@ -11,10 +11,13 @@ import ThemeToggle from './components/ThemeToggle';
 import { PushNotificationsProvider } from './hooks/usePushNotifications';
 import IosInstallPrompt from './components/IosInstallPrompt';
 import MarqueeBanner from './components/MarqueeBanner';
-import BroadcastModal from './components/BroadcastModal';
 import PartyMotivationBanner from './components/PartyMotivationBanner';
 import PartyPushNotificationBanner from './components/PartyPushNotificationBanner';
 import { preloadCoreRoutes } from './utils/routePreloader';
+
+const BroadcastModal = lazy(() =>
+  import(/* webpackChunkName: "broadcast-modal" */ './components/BroadcastModal')
+);
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const GhausiaCollection = lazy(() => import('./pages/GhausiaCollection'));
@@ -175,7 +178,11 @@ function Layout({ children, sidebarOpen, setSidebarOpen }) {
         <NotificationBell />
       </div>
 
-      <BroadcastModal isOpen={broadcastModalOpen} onClose={() => setBroadcastModalOpen(false)} />
+      {broadcastModalOpen && (
+        <Suspense fallback={null}>
+          <BroadcastModal isOpen={broadcastModalOpen} onClose={() => setBroadcastModalOpen(false)} />
+        </Suspense>
+      )}
 
       <main className={`app-main${isKhataRoute ? ' app-main--khata' : ''}`}>
         <div className="app-main-inner">
@@ -358,7 +365,7 @@ function BootstrapErrorBanner() {
 }
 
 function BackgroundRefreshIndicator() {
-  const { backgroundRefreshing } = useAppStatus();
+  const backgroundRefreshing = useBackgroundRefreshing();
   if (!backgroundRefreshing) return null;
   return (
     <div

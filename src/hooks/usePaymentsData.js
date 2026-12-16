@@ -88,16 +88,49 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
     [trackWrite, userRole]
   );
 
-  return {
-    payments,
-    adminReportingPayments,
-    setAdminReportingPayments,
-    partyCrossPayments,
-    setPartyCrossPayments,
-    addPayment,
-    updatePayment,
-    deletePayment,
-    reconcileServerPayments,
-    resetRecentPaymentWrites,
-  };
+  const applyPaymentPatchedLocally = useCallback(
+    (rawPayment) => {
+      if (!rawPayment || typeof rawPayment !== 'object') return;
+      const idStr = String(rawPayment.id || rawPayment._id || '').trim();
+      if (!idStr) return;
+      const normalized = { ...rawPayment, id: idStr };
+      recentWritesRef.current.recordUpsert(normalized);
+      if (userRole === 'admin') {
+        setAdminReportingPayments((arr) => {
+          const exists = arr.some((x) => String(x.id || x._id || '') === idStr);
+          return exists
+            ? arr.map((x) => (String(x.id || x._id || '') === idStr ? { ...x, ...normalized } : x))
+            : [...arr, normalized];
+        });
+      }
+    },
+    [userRole]
+  );
+
+  return useMemo(
+    () => ({
+      payments,
+      adminReportingPayments,
+      setAdminReportingPayments,
+      partyCrossPayments,
+      setPartyCrossPayments,
+      addPayment,
+      updatePayment,
+      deletePayment,
+      applyPaymentPatchedLocally,
+      reconcileServerPayments,
+      resetRecentPaymentWrites,
+    }),
+    [
+      payments,
+      adminReportingPayments,
+      partyCrossPayments,
+      addPayment,
+      updatePayment,
+      deletePayment,
+      applyPaymentPatchedLocally,
+      reconcileServerPayments,
+      resetRecentPaymentWrites,
+    ]
+  );
 }

@@ -230,11 +230,15 @@ export default function PersonalKhataShared() {
                             <img
                               src={e.billImage}
                               alt=""
+                              loading="lazy"
+                              decoding="async"
                               style={{
                                 marginTop: 8,
                                 maxWidth: '100%',
                                 maxHeight: 120,
                                 borderRadius: 8,
+                                objectFit: 'cover',
+                                background: 'var(--primary-bg, #f3f4f6)',
                               }}
                             />
                           ) : null}

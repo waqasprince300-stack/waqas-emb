@@ -10,7 +10,7 @@ const fmtSignedMoney = (n) => {
  * PLSummaryCards — Renders the summary stat cards grid for Party Ledger.
  * Pure render component — all data comes from props.
  */
-export default function PLSummaryCards({ totals, partyBalanceInfo, isParty }) {
+function PLSummaryCards({ totals, partyBalanceInfo, isParty }) {
   return (
     <div className="pl-grid">
       {[
@@ -161,3 +161,5 @@ export default function PLSummaryCards({ totals, partyBalanceInfo, isParty }) {
     </div>
   );
 }
+
+export default React.memo(PLSummaryCards);

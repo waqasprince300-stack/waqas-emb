@@ -8,6 +8,7 @@ import { Modal } from '../UI';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { formatLakhCrore } from '../../utils/numberToWords';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
+import { computeOwnerBillNextDefaults, billBelongsToWorkspace } from '../../utils/ownerBillDefaults';
 import { downloadOwnerBillPdf } from '../../utils/ownerBillPdf';
 import { LotKindBadge } from '../lots/LotVisuals';
 import { lotStatusTone, adminStatusShortLabel, pairLinkedLots } from '../../utils/lotStatusVisuals';
@@ -176,6 +177,7 @@ export default function OwnerBillModal({
   candidateLots = [],
   candidatePayments = [],
   existingBill = null,
+  initialFocusPostBill = false,
   initialPreviousBalance = 0,
   initialFirstBillAnchorMs = null,
   workspaceOptions = [],
@@ -185,8 +187,15 @@ export default function OwnerBillModal({
   onSaved,
 }) {
   const { user, updateBillHeader } = useAuth();
-  const { applyOwnerBillSavedLocally, replaceWorkspaceOwnerBills } = useApp();
+  const {
+    applyOwnerBillSavedLocally,
+    replaceWorkspaceOwnerBills,
+    reportingOwnerBills = [],
+    businessOwners = [],
+    applyPaymentPatchedLocally,
+  } = useApp();
   const isEditing = Boolean(existingBill);
+  const canUsePostBillSettlement = Boolean(isEditing && existingBill?.status !== 'draft');
 
   const defaultBillHeader = useMemo(() => {
     const saved = user?.billHeader || {};
@@ -253,7 +262,9 @@ export default function OwnerBillModal({
       setSavingHeader(false);
     }
   };
-  const [activeTab, setActiveTab] = useState(isEditing ? 'preview' : 'form'); // 'form' | 'preview'
+  const [activeTab, setActiveTab] = useState(
+    isEditing && !initialFocusPostBill ? 'preview' : 'form'
+  ); // 'form' | 'preview'
   const [printLayout, setPrintLayout] = useState('1-up-landscape'); // Default: '1-up-landscape' (Single Bill on A4 Half-Sheet) | '2-up' (Double Bill: 1 Original + 1 Factory Copy) | '1-up-portrait' (Pre-Cut Slip) | 'pdf-a4' (Digital PDF)
   const [pdfPageSize, setPdfPageSize] = useState('a4'); // 'a4' | 'a5'
   const [doubleBadgeType, setDoubleBadgeType] = useState('original-factory'); // 'original-factory' (1 Original + 1 Factory Copy) | 'both-original' (Dono Original)
@@ -261,8 +272,28 @@ export default function OwnerBillModal({
   const [showCutLine, setShowCutLine] = useState(true); // Toggle center cutting dashed line
   const [saving, setSaving] = useState(false);
   const [showLotPicker, setShowLotPicker] = useState(false);
-  const [showPaymentPicker, setShowPaymentPicker] = useState(false);
-  const [settledPaymentIds, setSettledPaymentIds] = useState(new Set());
+  const [paymentPickerTarget, setPaymentPickerTarget] = useState(null); // null | 'in_bill' | 'post_bill'
+  const [settledPaymentIds, setSettledPaymentIds] = useState(() => {
+    const primaryOwnerId = businessOwners?.[0]
+      ? String(businessOwners[0].id || businessOwners[0]._id || '').trim()
+      : '';
+    const isPrimary = !primaryOwnerId || String(ownerId || '').trim() === primaryOwnerId;
+    const wsBills = (reportingOwnerBills || []).filter((b) =>
+      billBelongsToWorkspace(b, ownerId, { isPrimary })
+    );
+    const localDefaults = computeOwnerBillNextDefaults(wsBills, candidatePayments);
+    const currentBillPayIds = new Set([
+      ...(existingBill?.paymentsReceived || [])
+        .map((p) => String(p.paymentId || p.id || p._id || '').trim())
+        .filter(Boolean),
+      ...(existingBill?.postBillSettlements || [])
+        .map((s) => String(s.paymentId || '').trim())
+        .filter(Boolean),
+    ]);
+    return new Set(
+      (localDefaults?.billedPaymentIds || []).filter((id) => !currentBillPayIds.has(String(id)))
+    );
+  });
   const [firstBillAnchorMs, setFirstBillAnchorMs] = useState(initialFirstBillAnchorMs);
 
   useEffect(() => {
@@ -371,6 +402,23 @@ export default function OwnerBillModal({
     return [];
   });
 
+  // 4b. Post-Bill Settlements (Cash/Claim applied AFTER original bill issuance against this bill)
+  const [postBillSettlements, setPostBillSettlements] = useState(() => {
+    if (Array.isArray(existingBill?.postBillSettlements) && existingBill.postBillSettlements.length > 0) {
+      return existingBill.postBillSettlements.map((s) => ({
+        paymentId: String(s.paymentId || ''),
+        date: s.date ? String(s.date).slice(0, 10) : localTodayISO(),
+        amount: Number(s.amount || 0),
+        kind: String(s.kind || 'cash').trim().toLowerCase() === 'claim' ? 'claim' : 'cash',
+        note: String(s.note || '').trim(),
+      }));
+    }
+    return [];
+  });
+  const [showPostBillSection, setShowPostBillSection] = useState(() =>
+    Boolean(isEditing || (existingBill?.postBillSettlements?.length || 0) > 0)
+  );
+
   // 5. Katoti (Deductions: Dhaga / Kapra / Discount)
   const [katotiTitle, setKatotiTitle] = useState(
     existingBill?.deductions?.[0]?.title || 'Dhaga Katoti'
@@ -381,12 +429,21 @@ export default function OwnerBillModal({
 
   const [notes, setNotes] = useState(existingBill?.notes || '');
   const printAreaRef = useRef(null);
+  const postBillSectionRef = useRef(null);
   const candidateLotsRef = useRef(candidateLots);
   candidateLotsRef.current = candidateLots;
   const defaultsLoadedRef = useRef(false);
   const dismissedRolloverRef = useRef(false);
   const userEditedBookOrBillRef = useRef(false);
   const userEditedSabqaRef = useRef(false);
+
+  useEffect(() => {
+    if (!initialFocusPostBill || !canUsePostBillSettlement || activeTab !== 'form') return;
+    const t = setTimeout(() => {
+      postBillSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    return () => clearTimeout(t);
+  }, [initialFocusPostBill, canUsePostBillSettlement, activeTab]);
 
   // Background Defaults & Settled Payments Sync (Runs cleanly for both new and edit mode)
   useEffect(() => {
@@ -404,11 +461,14 @@ export default function OwnerBillModal({
 
         // Save settledPaymentIds so picker marks payments already used in OTHER bills
         const next = res?.nextDefaults || {};
-        const currentBillPayIds = new Set(
-          (existingBill?.paymentsReceived || [])
+        const currentBillPayIds = new Set([
+          ...(existingBill?.paymentsReceived || [])
             .map((p) => String(p.paymentId || p.id || p._id || '').trim())
-            .filter(Boolean)
-        );
+            .filter(Boolean),
+          ...(existingBill?.postBillSettlements || [])
+            .map((s) => String(s.paymentId || '').trim())
+            .filter(Boolean),
+        ]);
         const billedIds = new Set(
           (next?.billedPaymentIds || []).filter((id) => !currentBillPayIds.has(String(id)))
         );
@@ -441,7 +501,12 @@ export default function OwnerBillModal({
             setSabqaInput(String(Number(initialPreviousBalance)));
           }
         }
-        if (next.lastBillDate) {
+        if (next.lastBillMeta && Number(next.lastBillMeta.totalPostBillSettled || 0) > 0) {
+          const m = next.lastBillMeta;
+          setLastBillInfo(
+            `Bill #${m.billNo} (${formatDisplayDate(m.date)}): Issued Rs ${Number(m.issuedNetPayable || 0).toLocaleString()} − Bill Par Settled Rs ${Number(m.totalPostBillSettled || 0).toLocaleString()} = Closing Baqaya Rs ${Number(m.grandTotalBaqaya || 0).toLocaleString()}.`
+          );
+        } else if (next.lastBillDate) {
           setLastBillInfo(`Pichla bill ${formatDisplayDate(next.lastBillDate)} ko finalize hua tha.`);
         }
       } catch (err) {
@@ -473,9 +538,22 @@ export default function OwnerBillModal({
     );
   }, [eligibleOwnerReceivedPayments, settledPaymentIds, firstBillAnchorMs]);
 
-  const totalUnbilledAvailablePayments = useMemo(() => {
-    return unbilledAvailablePayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-  }, [unbilledAvailablePayments]);
+  const postBillSelectedIdsSet = useMemo(
+    () => new Set(postBillSettlements.map((s) => String(s.paymentId || '').trim()).filter(Boolean)),
+    [postBillSettlements]
+  );
+
+  const unbilledForInBillPayments = useMemo(
+    () =>
+      unbilledAvailablePayments.filter(
+        (p) => !postBillSelectedIdsSet.has(String(p.id || p._id || '').trim())
+      ),
+    [unbilledAvailablePayments, postBillSelectedIdsSet]
+  );
+
+  const totalUnbilledForInBillPayments = useMemo(() => {
+    return unbilledForInBillPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+  }, [unbilledForInBillPayments]);
 
   // Available billable candidate lots count (only received back / unbilled, excluding Rs 0 combined dupattas)
   const billableCandidateCount = useMemo(() => {
@@ -559,10 +637,62 @@ export default function OwnerBillModal({
     [katotiAmount]
   );
 
-  const grandTotalBaqaya = useMemo(
+  const issuedNetPayable = useMemo(
     () => subTotalAfterWasooli - totalKatoti,
     [subTotalAfterWasooli, totalKatoti]
   );
+
+  const validPostBillSettlements = useMemo(
+    () => postBillSettlements.filter((s) => s && Number(s.amount || 0) > 0),
+    [postBillSettlements]
+  );
+
+  const totalPostBillCash = useMemo(
+    () =>
+      validPostBillSettlements
+        .filter((s) => s.kind !== 'claim')
+        .reduce((sum, s) => sum + Number(s.amount || 0), 0),
+    [validPostBillSettlements]
+  );
+
+  const totalPostBillClaims = useMemo(
+    () =>
+      validPostBillSettlements
+        .filter((s) => s.kind === 'claim')
+        .reduce((sum, s) => sum + Number(s.amount || 0), 0),
+    [validPostBillSettlements]
+  );
+
+  const totalPostBillSettled = useMemo(
+    () => totalPostBillCash + totalPostBillClaims,
+    [totalPostBillCash, totalPostBillClaims]
+  );
+
+  const hasPostBillSettlements = validPostBillSettlements.length > 0;
+
+  const grandTotalBaqaya = useMemo(
+    () => issuedNetPayable - totalPostBillSettled,
+    [issuedNetPayable, totalPostBillSettled]
+  );
+
+  const externalPayLookup = useMemo(() => {
+    const map = new Map();
+    for (const p of eligibleOwnerReceivedPayments) {
+      const pid = String(p.id || p._id || '').trim();
+      if (pid) map.set(pid, p);
+    }
+    return map;
+  }, [eligibleOwnerReceivedPayments]);
+
+  const unbilledForInBillCount = useMemo(() => {
+    const postIds = new Set(postBillSettlements.map((s) => String(s.paymentId || '')).filter(Boolean));
+    return unbilledAvailablePayments.filter((p) => !postIds.has(String(p.id || p._id || ''))).length;
+  }, [unbilledAvailablePayments, postBillSettlements]);
+
+  const unbilledForPostBillCount = useMemo(() => {
+    const inIds = new Set(paymentsList.map((p) => String(p.paymentId || '')).filter(Boolean));
+    return unbilledAvailablePayments.filter((p) => !inIds.has(String(p.id || p._id || ''))).length;
+  }, [unbilledAvailablePayments, paymentsList]);
 
   // Lots table row editing with 2-way sync
   const updateLotRow = (index, field, value) => {
@@ -693,24 +823,88 @@ export default function OwnerBillModal({
 
   // Add multiple payments from Payment Picker Modal (preserves edits made to already-included payments)
   const handleAddPaymentsFromPicker = (selectedPayments) => {
+    const postIds = new Set(
+      postBillSettlements.map((s) => String(s.paymentId || '').trim()).filter(Boolean)
+    );
     const existingById = new Map(
       paymentsList.filter((p) => p.paymentId).map((p) => [String(p.paymentId), p])
     );
-    const formatted = selectedPayments.map((p) => {
-      const pid = String(p.id || p._id || '');
-      if (pid && existingById.has(pid)) {
-        return existingById.get(pid);
-      }
-      return {
-        paymentId: pid,
-        date: p.date ? String(p.date).slice(0, 10) : localTodayISO(),
-        amount: Number(p.amount || 0),
-        note: String(p.note || (p.paymentMethod ? `${p.paymentMethod} transfer` : 'Online transfer')).trim(),
-      };
-    });
-    const existingManuals = paymentsList.filter((p) => !p.paymentId);
+    const formatted = selectedPayments
+      .filter((p) => !postIds.has(String(p.id || p._id || '').trim()))
+      .map((p) => {
+        const pid = String(p.id || p._id || '');
+        if (pid && existingById.has(pid)) {
+          return existingById.get(pid);
+        }
+        return {
+          paymentId: pid,
+          date: p.date ? String(p.date).slice(0, 10) : localTodayISO(),
+          amount: Number(p.amount || 0),
+          note: String(p.note || (p.paymentMethod ? `${p.paymentMethod} transfer` : 'Online transfer')).trim(),
+        };
+      });
+    const existingManuals = paymentsList.filter(
+      (p) => !p.paymentId && (Number(p.amount || 0) > 0 || (p.note && p.note !== 'Cash payment'))
+    );
     setPaymentsList([...formatted, ...existingManuals]);
-    setShowPaymentPicker(false);
+    setPaymentPickerTarget(null);
+  };
+
+  // Post-bill settlement row editing helpers
+  const updatePostBillRow = (index, field, value) => {
+    setPostBillSettlements((arr) =>
+      arr.map((s, idx) => (idx === index ? { ...s, [field]: value } : s))
+    );
+  };
+
+  const addPostBillManualRow = (kind = 'cash') => {
+    setShowPostBillSection(true);
+    setPostBillSettlements((arr) => [
+      ...arr,
+      {
+        paymentId: '',
+        kind: kind === 'claim' ? 'claim' : 'cash',
+        date: localTodayISO(),
+        amount: 0,
+        note: kind === 'claim' ? `Bill #${billNo} Claim / Katoti` : '',
+      },
+    ]);
+  };
+
+  const removePostBillRow = (index) => {
+    setPostBillSettlements((arr) => arr.filter((_, idx) => idx !== index));
+  };
+
+  const handleAddPostBillPaymentsFromPicker = (selectedPayments) => {
+    const inBillIds = new Set(
+      paymentsList.map((p) => String(p.paymentId || '').trim()).filter(Boolean)
+    );
+    const existingById = new Map(
+      postBillSettlements.filter((s) => s.paymentId).map((s) => [String(s.paymentId), s])
+    );
+    const formatted = selectedPayments
+      .filter((p) => !inBillIds.has(String(p.id || p._id || '').trim()))
+      .map((p) => {
+        const pid = String(p.id || p._id || '');
+        if (pid && existingById.has(pid)) {
+          return existingById.get(pid);
+        }
+        return {
+          paymentId: pid,
+          kind: 'cash',
+          date: p.date ? String(p.date).slice(0, 10) : localTodayISO(),
+          amount: Number(p.amount || 0),
+          note: String(p.note || (p.paymentMethod ? `${p.paymentMethod} transfer` : 'Cash on Bill')).trim(),
+        };
+      });
+    const preservedNonLinked = postBillSettlements.filter(
+      (s) =>
+        s.kind === 'claim' ||
+        (!s.paymentId && (Number(s.amount || 0) > 0 || String(s.note || '').trim() !== ''))
+    );
+    setShowPostBillSection(true);
+    setPostBillSettlements([...formatted, ...preservedNonLinked]);
+    setPaymentPickerTarget(null);
   };
 
   // 100-Bill Book Transition prompt
@@ -789,6 +983,16 @@ export default function OwnerBillModal({
         ? [{ title: katotiTitle || 'Katoti', amount: Number(katotiAmount || 0) }]
         : [];
 
+      const postBillPayload = canUsePostBillSettlement
+        ? validPostBillSettlements.map((s) => ({
+            paymentId: s.kind === 'claim' ? '' : String(s.paymentId || '').trim(),
+            date: s.date || billDate,
+            amount: Number(s.amount || 0),
+            kind: s.kind === 'claim' ? 'claim' : 'cash',
+            note: String(s.note || '').trim(),
+          }))
+        : [];
+
       const payload = {
         bookNo: Number(bookNo || 1),
         billNo: Number(billNo || 1),
@@ -806,7 +1010,12 @@ export default function OwnerBillModal({
         subTotalAfterPayments: subTotalAfterWasooli,
         deductions,
         totalDeductions: totalKatoti,
-        grandTotalBaqaya,
+        issuedNetPayable,
+        postBillSettlements: postBillPayload,
+        totalPostBillCash: canUsePostBillSettlement ? totalPostBillCash : 0,
+        totalPostBillClaims: canUsePostBillSettlement ? totalPostBillClaims : 0,
+        totalPostBillSettled: canUsePostBillSettlement ? totalPostBillSettled : 0,
+        grandTotalBaqaya: canUsePostBillSettlement ? grandTotalBaqaya : issuedNetPayable,
         notes,
         status: 'finalized',
       };
@@ -819,8 +1028,66 @@ export default function OwnerBillModal({
       }
       clearOwnerBillsSessionCache(ownerId);
       const savedBillObj = savedResult?.bill || (savedResult && (savedResult.id || savedResult._id) ? savedResult : null);
+
+      if (postBillPayload.length > 0) {
+        const echoedPost = Array.isArray(savedBillObj?.postBillSettlements)
+          ? savedBillObj.postBillSettlements
+          : [];
+        const echoedTotal = Number(savedBillObj?.totalPostBillSettled || 0);
+        if (echoedPost.length === 0 || Math.abs(echoedTotal - totalPostBillSettled) > 1) {
+          await Swal.fire({
+            icon: 'warning',
+            title: 'Post-Bill Settlement Save Nahi Hui!',
+            text: 'Server ne post-bill settlement save nahi ki (purana backend chal raha ho sakta hai). Backend ko restart/update karke dobara save karein.',
+          });
+          setSaving(false);
+          return;
+        }
+      }
+
       if (savedBillObj) {
         applyOwnerBillSavedLocally?.({ ...savedBillObj, businessOwnerId: savedBillObj.businessOwnerId || ownerId });
+
+        const savedBillIdStr = String(savedBillObj.id || savedBillObj._id || '');
+        const newInIds = new Set(
+          (savedBillObj.paymentsReceived || []).map((x) => String(x.paymentId || '').trim()).filter(Boolean)
+        );
+        const newPostIds = new Set(
+          (savedBillObj.postBillSettlements || []).map((x) => String(x.paymentId || '').trim()).filter(Boolean)
+        );
+        for (const pid of newInIds) {
+          applyPaymentPatchedLocally?.({
+            id: pid,
+            ownerBillId: savedBillIdStr,
+            billedInBillNo: savedBillObj.billNo,
+            billedInBookNo: savedBillObj.bookNo,
+            billSettlementStage: 'in_bill',
+          });
+        }
+        for (const pid of newPostIds) {
+          applyPaymentPatchedLocally?.({
+            id: pid,
+            ownerBillId: savedBillIdStr,
+            billedInBillNo: savedBillObj.billNo,
+            billedInBookNo: savedBillObj.bookNo,
+            billSettlementStage: 'post_bill',
+          });
+        }
+        const prevLinkedIds = [
+          ...(existingBill?.paymentsReceived || []).map((x) => String(x.paymentId || '').trim()),
+          ...(existingBill?.postBillSettlements || []).map((x) => String(x.paymentId || '').trim()),
+        ].filter(Boolean);
+        for (const prevPid of prevLinkedIds) {
+          if (!newInIds.has(prevPid) && !newPostIds.has(prevPid)) {
+            applyPaymentPatchedLocally?.({
+              id: prevPid,
+              ownerBillId: null,
+              billedInBillNo: null,
+              billedInBookNo: null,
+              billSettlementStage: '',
+            });
+          }
+        }
       }
       if (Array.isArray(savedResult?.cascadedBillNos) && savedResult.cascadedBillNos.length > 0) {
         apiService.getOwnerBills(ownerId).then((res) => {
@@ -850,6 +1117,7 @@ export default function OwnerBillModal({
         timer: 3400,
       });
 
+      onRefreshPayments?.();
       onSaved?.(savedResult || { ...payload, billNo, bookNo });
       onClose();
     } catch (err) {
@@ -925,13 +1193,23 @@ export default function OwnerBillModal({
     }
 
     text += `\n=============================\n`;
+    if (hasPostBillSettlements) {
+      text += `*Issued Bill Total:* ${issuedNetPayable < 0 ? '−' : ''}Rs ${Math.abs(issuedNetPayable).toLocaleString()}\n`;
+      text += `*− Bill #${billNo} Par Settlement:*\n`;
+      validPostBillSettlements.forEach((s) => {
+        const tag = s.kind === 'claim' ? 'Claim' : 'Cash';
+        const dStr = formatShortDateYY(s.date);
+        text += `  • ${tag}${dStr ? ` (${dStr})` : ''}: −Rs ${Number(s.amount || 0).toLocaleString()}${s.note ? ` (${s.note})` : ''}\n`;
+      });
+      text += `-----------------------------\n`;
+    }
     if (grandTotalBaqaya < 0) {
       text += `*👉 ADVANCE SURPLUS (PARTY ADVANCE):* Rs ${Math.abs(grandTotalBaqaya).toLocaleString()}\n`;
       if (formatLakhCrore(Math.abs(grandTotalBaqaya))) {
         text += `(${formatLakhCrore(Math.abs(grandTotalBaqaya))} Advance)\n`;
       }
     } else {
-      text += `*👉 NET PAYABLE:* Rs ${grandTotalBaqaya.toLocaleString()}\n`;
+      text += `*👉 ${hasPostBillSettlements ? 'CLOSING BAQAYA' : 'NET PAYABLE'}:* Rs ${grandTotalBaqaya.toLocaleString()}\n`;
       if (formatLakhCrore(grandTotalBaqaya)) {
         text += `(${formatLakhCrore(grandTotalBaqaya)})\n`;
       }
@@ -1205,10 +1483,10 @@ export default function OwnerBillModal({
     }
   };
 
-  const handleDownloadPdf = (overrideSize) => {
+  const handleDownloadPdf = async (overrideSize) => {
     const sizeToUse = overrideSize === 'a5' || overrideSize === 'a4' ? overrideSize : pdfPageSize;
     try {
-      const filename = downloadOwnerBillPdf(
+      const filename = await downloadOwnerBillPdf(
         {
           header: activeBillHeader,
           ownerName: ownerName || 'Party',
@@ -1238,6 +1516,11 @@ export default function OwnerBillModal({
           totalWasooli,
           katotiTitle,
           totalKatoti,
+          issuedNetPayable,
+          postBillSettlements: validPostBillSettlements,
+          totalPostBillCash,
+          totalPostBillClaims,
+          totalPostBillSettled,
           grandTotalBaqaya,
           lakhCroreText: formatLakhCrore(Math.abs(grandTotalBaqaya)) || '',
           notes,
@@ -1623,8 +1906,8 @@ export default function OwnerBillModal({
             </div>
           )}
 
-          {/* Row 7: Net Total (shown cleanly when deductions or wasooli exist) */}
-          {(validPayments.length > 0 || totalKatoti > 0) && (
+          {/* Row 7: Issued / Net Total + Optional Post-Bill Settlement Section */}
+          {(validPayments.length > 0 || totalKatoti > 0 || hasPostBillSettlements) && !hasPostBillSettlements && (
             <div
               style={{
                 display: 'flex',
@@ -1649,6 +1932,72 @@ export default function OwnerBillModal({
                 <span>Rs {Math.abs(grandTotalBaqaya).toLocaleString()}</span>
               </span>
             </div>
+          )}
+
+          {hasPostBillSettlements && (
+            <>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '2.5px 0',
+                  fontWeight: 800,
+                  fontSize: 11.5,
+                  borderTop: '1.5px solid #000000',
+                  marginTop: 2,
+                  color: '#000000',
+                }}
+              >
+                <span>= Issued Bill Total:</span>
+                <span>{issuedNetPayable < 0 ? '−' : ''}Rs {Math.abs(issuedNetPayable).toLocaleString()}</span>
+              </div>
+              <div style={{ borderTop: '1px dashed #94a3b8', padding: '2px 0', margin: '1px 0' }}>
+                {validPostBillSettlements.map((ps, sIdx) => (
+                  <div
+                    key={sIdx}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 10,
+                      fontWeight: 700,
+                      color: '#0f172a',
+                      lineHeight: 1.35,
+                    }}
+                  >
+                    <span>
+                      − {ps.kind === 'claim' ? 'Claim' : 'Cash on Bill'} ({formatShortDateYY(ps.date)}
+                      {ps.note ? ` · ${ps.note}` : ''}):
+                    </span>
+                    <span>−Rs {Number(ps.amount || 0).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '3px 0',
+                  fontWeight: 900,
+                  fontSize: 12.5,
+                  borderTop: '1.5px solid #000000',
+                  borderBottom: '1.5px solid #000000',
+                  margin: '3px 0',
+                  color: '#000000',
+                }}
+              >
+                <span>{grandTotalBaqaya < 0 ? '= Net Advance:' : '= Closing Baqaya:'}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'baseline', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
+                  {formatLakhCrore(Math.abs(grandTotalBaqaya)) && (
+                    <span style={{ fontSize: 10, color: '#475569', fontStyle: 'italic', fontWeight: 700 }}>
+                      ({formatLakhCrore(Math.abs(grandTotalBaqaya))}{grandTotalBaqaya < 0 ? ' Advance' : ''})
+                    </span>
+                  )}
+                  <span>Rs {Math.abs(grandTotalBaqaya).toLocaleString()}</span>
+                </span>
+              </div>
+            </>
           )}
 
           {notes && String(notes).trim() && (
@@ -1951,9 +2300,36 @@ export default function OwnerBillModal({
                 <span>−Rs {totalKatoti.toLocaleString()}</span>
               </div>
             )}
+
+            {hasPostBillSettlements && (
+              <div style={{ borderTop: '1px solid #cbd5e1', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, fontWeight: 800, color: '#0f172a' }}>
+                  <span>= Issued Bill Total:</span>
+                  <span>{issuedNetPayable < 0 ? '−' : ''}Rs {Math.abs(issuedNetPayable).toLocaleString()}</span>
+                </div>
+                {validPostBillSettlements.map((ps, sIdx) => (
+                  <div
+                    key={sIdx}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      color: ps.kind === 'claim' ? '#b91c1c' : '#047857',
+                    }}
+                  >
+                    <span>
+                      − {ps.kind === 'claim' ? 'Claim' : 'Cash on Bill'} ({formatShortDateYY(ps.date)}
+                      {ps.note ? ` · ${ps.note}` : ''}):
+                    </span>
+                    <span>−Rs {Number(ps.amount || 0).toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          {(validPayments.length > 0 || totalKatoti > 0 || grossTotal >= 0) && (
+          {(validPayments.length > 0 || totalKatoti > 0 || hasPostBillSettlements || grossTotal >= 0) && (
             <div
               style={{
                 background: '#0f172a',
@@ -1967,7 +2343,11 @@ export default function OwnerBillModal({
               }}
             >
               <span>
-                {grandTotalBaqaya < 0 ? '= NET ADVANCE' : '= NET PAYABLE (BAQAYA)'}
+                {grandTotalBaqaya < 0
+                  ? '= NET ADVANCE'
+                  : hasPostBillSettlements
+                    ? '= CLOSING BAQAYA'
+                    : '= NET PAYABLE (BAQAYA)'}
               </span>
               <span style={{ textAlign: 'right' }}>
                 {formatLakhCrore(Math.abs(grandTotalBaqaya)) ? (
@@ -2641,11 +3021,11 @@ export default function OwnerBillModal({
                 </span>
               </div>
               <div className="owner-bill-payments-btns" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                {unbilledAvailablePayments.length > 0 && paymentsList.length === 0 && (
+                {unbilledForInBillPayments.length > 0 && paymentsList.length === 0 && (
                   <button
                     type="button"
                     className="btn btn-secondary btn-xs owner-bill-payments-shamil-btn"
-                    onClick={() => handleAddPaymentsFromPicker(unbilledAvailablePayments)}
+                    onClick={() => handleAddPaymentsFromPicker(unbilledForInBillPayments)}
                     style={{
                       fontWeight: 700,
                       color: 'var(--success, #15803d)',
@@ -2654,16 +3034,16 @@ export default function OwnerBillModal({
                     }}
                     title="Shamil karein tamam unbilled online payments is bill ki wasooli mein"
                   >
-                    ⚡ Shamil Karein ({unbilledAvailablePayments.length} Online — Rs {totalUnbilledAvailablePayments.toLocaleString()})
+                    ⚡ Shamil Karein ({unbilledForInBillPayments.length} Online — Rs {totalUnbilledForInBillPayments.toLocaleString()})
                   </button>
                 )}
                 <button
                   type="button"
                   className="btn btn-secondary btn-xs"
-                  onClick={() => setShowPaymentPicker(true)}
+                  onClick={() => setPaymentPickerTarget('in_bill')}
                   style={{ fontWeight: 700, color: 'var(--primary, #1e40af)', borderColor: 'var(--border)' }}
                 >
-                  🔍 Select Payments ({unbilledAvailablePayments.length} available)
+                  🔍 Select Payments ({unbilledForInBillCount} available)
                 </button>
                 <button
                   type="button"
@@ -2988,6 +3368,204 @@ export default function OwnerBillModal({
             </div>
           </div>
 
+          {/* Section 3b: Post-Bill Settlement (ONLY on already-finalized bills — Cash / Claim against THIS Bill #) */}
+          {canUsePostBillSettlement && (!showPostBillSection && postBillSettlements.length === 0 ? (
+            <div ref={postBillSectionRef} style={{ display: 'flex', justifyContent: 'flex-start' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setShowPostBillSection(true)}
+                style={{ fontWeight: 700, borderStyle: 'dashed', color: 'var(--success, #15803d)' }}
+              >
+                + Bill #{billNo} Par Baad Ki Wasooli / Claim Add Karein (Optional)
+              </button>
+            </div>
+          ) : (
+            <div
+              ref={postBillSectionRef}
+              className="owner-bill-surface"
+              style={{
+                padding: '12px 16px',
+                border: '1.5px solid rgba(21, 128, 61, 0.35)',
+              }}
+            >
+              <div
+                className="owner-bill-payments-toolbar"
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  marginBottom: 10,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, fontWeight: 800, color: 'var(--success, #15803d)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                    💵 Post-Bill Settlement (Bill #{billNo} Par Wasooli / Claim)
+                  </span>
+                  <span
+                    style={{
+                      background: 'var(--success-bg, #f0fdf4)',
+                      color: 'var(--success, #15803d)',
+                      fontWeight: 800,
+                      fontSize: 11.5,
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    {validPostBillSettlements.length} Items — Rs {totalPostBillSettled.toLocaleString()}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => setPaymentPickerTarget('post_bill')}
+                    style={{ fontWeight: 700, color: 'var(--primary, #1e40af)', borderColor: 'var(--border)' }}
+                  >
+                    🏦 Attach Existing Payment ({unbilledForPostBillCount})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => addPostBillManualRow('cash')}
+                    style={{ fontWeight: 700, color: 'var(--success, #15803d)' }}
+                  >
+                    + Cash on Bill
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => addPostBillManualRow('claim')}
+                    style={{ fontWeight: 700, color: 'var(--danger, #dc2626)' }}
+                  >
+                    + Claim / Katoti
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 8, lineHeight: 1.4 }}>
+                Iss bill ka original Issued Total <strong>Rs {issuedNetPayable.toLocaleString()}</strong> mehfooz rahega; yahan di gayi wasooli ya claim <strong>Bill #{billNo}</strong> ka Closing Baqaya kam karegi aur agle bill mein dobara nahi aayegi.
+              </div>
+
+              {postBillSettlements.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontStyle: 'italic', padding: '4px 0' }}>
+                  Abhi Bill #{billNo} par koi post-bill wasooli ya claim attach nahi hai.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 280, overflowY: 'auto' }}>
+                  {postBillSettlements.map((s, sIdx) => {
+                    const matchedPay = s.paymentId ? externalPayLookup.get(String(s.paymentId)) : null;
+                    const isLinkedExternal = Boolean(s.paymentId && (!matchedPay || !matchedPay.isBillManualCash));
+                    const isClaim = s.kind === 'claim';
+                    return (
+                      <div
+                        key={sIdx}
+                        className="owner-bill-payment-row"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: 6,
+                          background: isClaim ? 'var(--danger-bg, #fef2f2)' : 'var(--body-bg, rgba(0,0,0,0.02))',
+                          padding: '6px 8px',
+                          borderRadius: 8,
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: isClaim ? 'rgba(220,38,38,0.12)' : 'rgba(21,128,61,0.12)',
+                            color: isClaim ? 'var(--danger, #dc2626)' : 'var(--success, #15803d)',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {isClaim ? '✂️ Claim' : isLinkedExternal ? '🏦 Linked Cash' : '💵 Cash'}
+                        </span>
+                        <input
+                          type="date"
+                          value={s.date}
+                          readOnly={isLinkedExternal}
+                          onChange={(e) => updatePostBillRow(sIdx, 'date', e.target.value)}
+                          className="owner-bill-input owner-bill-payment-date"
+                          style={{ padding: '4px 6px', fontSize: 12, width: 120, height: 30 }}
+                        />
+                        <input
+                          type="text"
+                          placeholder={isClaim ? 'Claim detail (e.g. Bill 7 claim)' : 'Note (optional)'}
+                          value={s.note}
+                          readOnly={isLinkedExternal}
+                          onChange={(e) => updatePostBillRow(sIdx, 'note', e.target.value)}
+                          className="owner-bill-input owner-bill-payment-note"
+                          style={{ flex: '1 1 160px', minWidth: 120, padding: '4px 8px', fontSize: 12, height: 30 }}
+                        />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 'auto' }}>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              width: 125,
+                              height: 30,
+                              background: isClaim ? 'var(--danger-bg, #fef2f2)' : 'var(--success-bg, #f0fdf4)',
+                              border: '1px solid var(--border)',
+                              borderRadius: 6,
+                              padding: '0 6px',
+                            }}
+                          >
+                            <span style={{ fontSize: 11, color: isClaim ? 'var(--danger, #dc2626)' : 'var(--success, #15803d)', marginRight: 3, fontWeight: 700 }}>Rs</span>
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="0"
+                              readOnly={isLinkedExternal}
+                              value={s.amount || ''}
+                              onChange={(e) => updatePostBillRow(sIdx, 'amount', Math.max(0, Number(e.target.value) || 0))}
+                              style={{
+                                width: '100%',
+                                minWidth: 0,
+                                padding: '2px 0',
+                                fontSize: 12.5,
+                                fontWeight: 800,
+                                background: 'transparent',
+                                border: 'none',
+                                color: isClaim ? 'var(--danger, #dc2626)' : 'var(--success, #15803d)',
+                                textAlign: 'right',
+                              }}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removePostBillRow(sIdx)}
+                            className="owner-bill-payment-del-btn"
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'var(--danger, #dc2626)',
+                              cursor: 'pointer',
+                              fontSize: 17,
+                              lineHeight: 1,
+                              padding: '2px 5px',
+                              fontWeight: 800,
+                            }}
+                            title={isLinkedExternal ? 'Unlink from this bill (payment Payments page par mehfooz rahegi)' : 'Remove'}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ))}
+
           {/* Section 4: High-Contrast Premium Final Summary Card */}
           <div
             className="owner-bill-summary-card"
@@ -3034,6 +3612,21 @@ export default function OwnerBillModal({
                 <div style={{ fontSize: 11, color: 'var(--danger, #dc2626)', fontWeight: 600 }}>− Deductions</div>
                 <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--danger, #dc2626)', marginTop: 2 }}>−Rs {totalKatoti.toLocaleString()}</div>
               </div>
+
+              {hasPostBillSettlements && (
+                <>
+                  <div style={{ background: 'var(--body-bg, #f8fafc)', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 600 }}>= Issued Bill Total</div>
+                    <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-primary)', marginTop: 2 }}>
+                      {issuedNetPayable < 0 ? '−' : ''}Rs {Math.abs(issuedNetPayable).toLocaleString()}
+                    </div>
+                  </div>
+                  <div style={{ background: 'var(--success-bg, #f0fdf4)', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--success, #15803d)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--success, #15803d)', fontWeight: 600 }}>− Bill Par Settlement ({validPostBillSettlements.length})</div>
+                    <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--success, #15803d)', marginTop: 2 }}>−Rs {totalPostBillSettled.toLocaleString()}</div>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Big Grand Total Banner */}
@@ -3054,7 +3647,11 @@ export default function OwnerBillModal({
             >
               <div>
                 <div style={{ fontSize: 12, fontWeight: 800, color: '#ffffff', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  {grandTotalBaqaya < 0 ? '👉 ADVANCE SURPLUS (PARTY ADVANCE):' : '👉 NET PAYABLE (GRAND TOTAL):'}
+                  {grandTotalBaqaya < 0
+                    ? '👉 ADVANCE SURPLUS (PARTY ADVANCE):'
+                    : hasPostBillSettlements
+                      ? '👉 CLOSING BAQAYA (CARRY FORWARD):'
+                      : '👉 NET PAYABLE (GRAND TOTAL):'}
                 </div>
                 {formatLakhCrore(Math.abs(grandTotalBaqaya)) && (
                   <div style={{ fontSize: 12, color: 'rgba(255, 255, 255, 0.85)', fontStyle: 'italic', marginTop: 2 }}>
@@ -3200,6 +3797,34 @@ export default function OwnerBillModal({
                     <span>←</span>
                     <span>Edit Bill</span>
                   </button>
+                  {canUsePostBillSettlement && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setShowPostBillSection(true);
+                        setActiveTab('form');
+                        setTimeout(() => {
+                          postBillSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }, 120);
+                      }}
+                      style={{
+                        fontWeight: 800,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: '5px 11px',
+                        fontSize: 12,
+                        height: 32,
+                        color: 'var(--success, #15803d)',
+                        background: 'var(--success-bg, #f0fdf4)',
+                        borderColor: 'rgba(21, 128, 61, 0.35)',
+                      }}
+                      title={`Bill #${billNo} par baad ki cash wasooli ya claim darj karein`}
+                    >
+                      <span>💵 Bill #{billNo} Par Wasooli / Claim</span>
+                    </button>
+                  )}
 
                   <div
                     className="owner-bill-layout-switcher"
@@ -3678,14 +4303,31 @@ export default function OwnerBillModal({
         />
       )}
 
-      {/* MODAL 2: PICK MULTIPLE PAYMENTS FROM RECENT PAYMENTS */}
-      {showPaymentPicker && (
+      {/* MODAL 2: PICK MULTIPLE PAYMENTS FROM RECENT PAYMENTS (IN-BILL OR POST-BILL) */}
+      {paymentPickerTarget && (
         <PaymentPickerModal
           payments={eligibleOwnerReceivedPayments}
-          currentlySelectedPaymentIds={paymentsList.map((p) => p.paymentId).filter(Boolean)}
-          settledPaymentIds={settledPaymentIds}
+          editingBillId={existingBill?.id || existingBill?._id || ''}
+          currentlySelectedPaymentIds={
+            paymentPickerTarget === 'post_bill'
+              ? postBillSettlements.map((s) => s.paymentId).filter(Boolean)
+              : paymentsList.map((p) => p.paymentId).filter(Boolean)
+          }
+          settledPaymentIds={
+            new Set([
+              ...(settledPaymentIds || []),
+              ...(paymentPickerTarget === 'post_bill'
+                ? paymentsList.map((p) => String(p.paymentId || '').trim()).filter(Boolean)
+                : postBillSettlements.map((s) => String(s.paymentId || '').trim()).filter(Boolean)),
+            ])
+          }
           firstBillAnchorMs={firstBillAnchorMs}
           ownerId={ownerId}
+          modeLabel={
+            paymentPickerTarget === 'post_bill'
+              ? `Attach Payment to Bill #${billNo} (Post-Bill Settlement)`
+              : '💳 Select Payments Received (Multi-Select)'
+          }
           onMarkedLegacySettled={(markedIds) => {
             setSettledPaymentIds((prev) => {
               const next = new Set(prev);
@@ -3695,8 +4337,12 @@ export default function OwnerBillModal({
             clearOwnerBillsSessionCache(ownerId);
             if (typeof onRefreshPayments === 'function') onRefreshPayments();
           }}
-          onClose={() => setShowPaymentPicker(false)}
-          onConfirm={handleAddPaymentsFromPicker}
+          onClose={() => setPaymentPickerTarget(null)}
+          onConfirm={
+            paymentPickerTarget === 'post_bill'
+              ? handleAddPostBillPaymentsFromPicker
+              : handleAddPaymentsFromPicker
+          }
         />
       )}
     </Modal>
@@ -4000,10 +4646,12 @@ function LotPickerModal({
  */
 function PaymentPickerModal({
   payments,
+  editingBillId = '',
   currentlySelectedPaymentIds,
   settledPaymentIds,
   firstBillAnchorMs = null,
   ownerId = '',
+  modeLabel = '💳 Select Payments Received (Multi-Select)',
   onMarkedLegacySettled,
   onClose,
   onConfirm,
@@ -4032,11 +4680,12 @@ function PaymentPickerModal({
       if (selectedSet.has(id)) return true;
       if (settledPaymentIds && settledPaymentIds.has(id)) return false;
       if (p.isLegacySettled) return false;
-      if (p.billedInBillNo != null && p.billedInBillNo !== '' && p.billedInBillNo !== 'none') return false;
+      const sameBillLinked = editingBillId && String(p.ownerBillId || '') === String(editingBillId);
+      if (!sameBillLinked && p.billedInBillNo != null && p.billedInBillNo !== '' && p.billedInBillNo !== 'none') return false;
       if (!showPreBillHistory && isPreFirstBillHistoricalPayment(p, firstBillAnchorMs)) return false;
       return true;
     });
-  }, [payments, settledPaymentIds, currentlySelectedPaymentIds, showPreBillHistory, firstBillAnchorMs]);
+  }, [payments, editingBillId, settledPaymentIds, currentlySelectedPaymentIds, showPreBillHistory, firstBillAnchorMs]);
 
   const handleMarkPreBillSettled = async () => {
     const ids = preBillHistoricalPayments.map((p) => String(p.id || p._id)).filter(Boolean);
@@ -4117,7 +4766,7 @@ function PaymentPickerModal({
   };
 
   return (
-    <Modal title="💳 Select Payments Received (Multi-Select)" onClose={onClose}>
+    <Modal title={modeLabel} onClose={onClose}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
           <input

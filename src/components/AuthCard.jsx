@@ -25,7 +25,7 @@ export default function AuthCard({
         <section className="auth-brand-panel">
           {brandLogoSrc ? (
             <div className="auth-brand-logo-shell">
-              <img className="auth-brand-logo-img" src={brandLogoSrc} alt="" decoding="async" />
+              <img className="auth-brand-logo-img" src={brandLogoSrc} alt="" width={608} height={472} loading="eager" decoding="async" />
             </div>
           ) : (
             <div className="auth-brand-mark">{brandMarkLetter}</div>
@@ -58,7 +58,7 @@ export default function AuthCard({
               to="/login"
               aria-label={brandHomeAriaLabel || 'Seam & Grace Embroidery home'}
             >
-              <img src={brandLogoSrc} alt="" decoding="async" />
+              <img src={brandLogoSrc} alt="" width={608} height={472} loading="eager" decoding="async" />
             </Link>
           ) : (
             <Link className="auth-home-link" to="/login">

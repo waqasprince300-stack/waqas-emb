@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { normalizedBusinessOwnerId } from '../../utils/businessWorkspace';
 import ReceiptThumb, { receiptPreviewKind } from './ReceiptThumb';
+import Loader from '../Loader';
 
 /**
  * Shows a bill receipt thumbnail without slowing down the page. The page + all data render first;
@@ -27,9 +28,18 @@ export default function LazyReceiptThumb({
   const [loading, setLoading] = useState(false);
   const [checked, setChecked] = useState(false);
   const [inView, setInView] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const fetchedForRef = useRef('');
   const lastReceiptVersionRef = useRef(ledgerReceiptsVersion);
   const containerRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const receipt = receiptProp || localReceipt;
   const kind = receiptPreviewKind(receipt);
@@ -192,21 +202,49 @@ export default function LazyReceiptThumb({
 
   if (typeof onUpload === 'function') {
     return (
-      <label ref={containerRef} style={{ color: 'var(--primary-light, #2563eb)', fontSize: 13, fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, margin: 0, whiteSpace: 'nowrap' }}>
+      <label
+        ref={containerRef}
+        style={{
+          color: 'var(--primary-light, #2563eb)',
+          fontSize: 13,
+          fontWeight: 600,
+          cursor: uploading ? 'wait' : 'pointer',
+          opacity: uploading ? 0.7 : 1,
+          pointerEvents: uploading ? 'none' : undefined,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+          margin: 0,
+          whiteSpace: 'nowrap',
+        }}
+      >
         <input
           type="file"
           accept="image/*,.pdf,application/pdf"
+          disabled={uploading}
           style={{ display: 'none' }}
-          onChange={(e) => {
+          onChange={async (e) => {
             const file = e.target.files?.[0];
-            if (file) {
-              e.target.value = '';
-              onUpload(file);
+            if (!file || uploading) return;
+            e.target.value = '';
+            setUploading(true);
+            try {
+              await onUpload(file);
+            } finally {
+              if (mountedRef.current) setUploading(false);
             }
           }}
         />
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-        {emptyLabel}
+        {uploading ? (
+          <>
+            <Loader /> Uploading…
+          </>
+        ) : (
+          <>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+            {emptyLabel}
+          </>
+        )}
       </label>
     );
   }

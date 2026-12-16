@@ -12,91 +12,13 @@ import {
 } from '../../utils/partyFacingLabels';
 
 import { partyFacingStatusLabel, adminLotNotDispatched } from '../../utils/ledgerStatusHelpers';
+import { fileToFinalizedImage } from '../../utils/imageCompress';
 
 const toTitleCase = (s) =>
   String(s || '')
     .split(' ')
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
     .join(' ');
-
-async function readReceiptAsStoredValue(file) {
-  return new Promise((resolve, reject) => {
-    if (!file) {
-      resolve('');
-      return;
-    }
-    if (file.type.startsWith('image/') || file.type === 'application/pdf') {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-      return;
-    }
-    resolve(file.name);
-  });
-}
-
-function approxBytesFromDataUrl(dataUrl) {
-  const i = String(dataUrl || '').indexOf(',');
-  if (i === -1) return 0;
-  const b64 = dataUrl.slice(i + 1);
-  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
-  return (b64.length * 3) / 4 - pad;
-}
-
-function dataUrlToImage(dataUrl) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('image'));
-    img.src = dataUrl;
-  });
-}
-
-const LEDGER_BILL_IMG_MAX_BYTES = 240 * 1024;
-
-async function compressPartyLedgerBillImage(dataUrl, maxBytes = LEDGER_BILL_IMG_MAX_BYTES) {
-  if (!dataUrl || !/^data:image\//i.test(dataUrl)) return dataUrl;
-  let img;
-  try {
-    img = await dataUrlToImage(dataUrl);
-  } catch {
-    throw new Error('Could not read this image (try JPG/PNG or a smaller file).');
-  }
-  const mime = 'image/jpeg';
-  let maxEdge = Math.min(1600, Math.max(img.width, img.height));
-  let quality = 0.86;
-  const encode = (edge, q) => {
-    const long = Math.max(img.width, img.height);
-    const scale = Math.min(1, edge / long);
-    const tw = Math.max(1, Math.round(img.width * scale));
-    const th = Math.max(1, Math.round(img.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = tw;
-    canvas.height = th;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, tw, th);
-    ctx.drawImage(img, 0, 0, tw, th);
-    return canvas.toDataURL(mime, q);
-  };
-  let out = encode(maxEdge, quality);
-  for (let i = 0; i < 22 && approxBytesFromDataUrl(out) > maxBytes; i += 1) {
-    if (quality > 0.28) { quality -= 0.06; out = encode(maxEdge, quality); }
-    else { maxEdge = Math.round(maxEdge * 0.82); if (maxEdge < 200) break; quality = 0.82; out = encode(maxEdge, quality); }
-  }
-  if (approxBytesFromDataUrl(out) > maxBytes) {
-    maxEdge = 180; quality = 0.72; out = encode(maxEdge, quality);
-    for (let i = 0; i < 8 && approxBytesFromDataUrl(out) > maxBytes; i += 1) { quality = Math.max(0.22, quality - 0.08); out = encode(maxEdge, quality); }
-  }
-  return out;
-}
-
-async function finalizeLedgerReceiptStoredValue(stored) {
-  if (!stored) return '';
-  if (/^data:image\//i.test(String(stored))) return compressPartyLedgerBillImage(stored);
-  return stored;
-}
 
 /**
  * PLEditModal — Renders the Edit lot modal for Party Ledger.
@@ -121,6 +43,7 @@ export default function PLEditModal({
   samePartyId,
 }) {
   const [voiceBusy, setVoiceBusy] = React.useState(false);
+  const [receiptProcessing, setReceiptProcessing] = React.useState(false);
   if (!editingId || !editingLot) return null;
 
   const isAlreadyCompleted =
@@ -137,6 +60,7 @@ export default function PLEditModal({
       title={`Edit \u2014 ${(editingLot.lotNo || editingLot.lotNumber) ? `${editingLot.lotNo || editingLot.lotNumber} / ` : '(No Lot) / '}${editingLot.designNo || '—'}`}
       onClose={onClose}
       onFormSubmit={() => {
+        if (ledgerSaving || voiceBusy || receiptProcessing) return;
         void handleSave();
       }}
       footer={
@@ -152,12 +76,16 @@ export default function PLEditModal({
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={ledgerSaving || voiceBusy}
+            disabled={ledgerSaving || voiceBusy || receiptProcessing}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
           >
             {ledgerSaving ? (
               <>
                 <Loader /> {isSubmittingForApproval ? 'Sending for Approval...' : 'Saving...'}
+              </>
+            ) : receiptProcessing ? (
+              <>
+                <Loader /> Processing image…
               </>
             ) : voiceBusy ? (
               'Finish voice note first…'
@@ -384,6 +312,7 @@ export default function PLEditModal({
           className="form-input"
           type="file"
           accept="image/*,.pdf,application/pdf"
+          disabled={receiptProcessing || ledgerSaving}
           onChange={async (e) => {
             const file = e.target.files?.[0];
             e.target.value = '';
@@ -391,20 +320,46 @@ export default function PLEditModal({
               setEditForm((f) => ({ ...f, receipt: '', hasReceipt: false, receiptDirty: true }));
               return;
             }
+            setReceiptProcessing(true);
             try {
-              const stored = await readReceiptAsStoredValue(file);
-              const cropped = await finalizeLedgerReceiptStoredValue(stored);
+              const cropped = await fileToFinalizedImage(file);
               setEditForm((f) => ({ ...f, receipt: cropped, hasReceipt: Boolean(cropped), receiptDirty: true }));
             } catch (err) {
               await Swal.fire({
                 icon: 'error',
                 title: 'Could not process file',
-                text: err?.message || 'Try a smaller JPG/PNG. PDFs must be under a few MB.',
+                text: err?.message || 'Try a smaller JPG/PNG. PDFs must be under 5 MB.',
               });
               setEditForm((f) => ({ ...f, receipt: '', hasReceipt: false, receiptDirty: true }));
+            } finally {
+              setReceiptProcessing(false);
             }
           }}
         />
+        {receiptProcessing && (
+          <div style={{ marginTop: 6, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
+            <Loader /> Compressing receipt…
+          </div>
+        )}
+        {!receiptProcessing && !editForm.receipt && editForm.hasReceipt && !editForm.receiptDirty && (
+          <div
+            style={{
+              marginTop: 10,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+            }}
+          >
+            <span
+              className="skeleton-box"
+              aria-label="Loading attached receipt"
+              style={{ width: 56, height: 56, flexShrink: 0 }}
+            />
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Loading attached receipt…
+            </span>
+          </div>
+        )}
         {editForm.receipt && (
           <div
             style={{
@@ -438,6 +393,10 @@ export default function PLEditModal({
                   <img
                     src={editForm.receipt}
                     alt=""
+                    width={56}
+                    height={56}
+                    loading="lazy"
+                    decoding="async"
                     style={{
                       width: 56,
                       height: 56,
@@ -445,6 +404,7 @@ export default function PLEditModal({
                       borderRadius: 8,
                       border: '1px solid var(--border)',
                       display: 'block',
+                      background: 'var(--primary-bg, #f3f4f6)',
                     }}
                   />
                 </button>

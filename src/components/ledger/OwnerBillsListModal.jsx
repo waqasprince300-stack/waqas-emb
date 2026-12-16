@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Swal from 'sweetalert2';
 import apiService from '../../services/api';
 import { useApp } from '../../context/AppContext';
@@ -45,6 +45,8 @@ export default function OwnerBillsListModal({
   const [bills, setBills] = useState(contextBills);
   const [loading, setLoading] = useState(() => contextBills.length === 0);
   const [deletingId, setDeletingId] = useState(null);
+  const contextBillsCountRef = useRef(contextBills.length);
+  contextBillsCountRef.current = contextBills.length;
 
   useEffect(() => {
     if (contextBills.length > 0) {
@@ -53,7 +55,7 @@ export default function OwnerBillsListModal({
   }, [contextBills]);
 
   const loadBills = useCallback(async () => {
-    setLoading((prev) => prev && contextBills.length === 0);
+    setLoading((prev) => prev && contextBillsCountRef.current === 0);
     try {
       const res = await apiService.getOwnerBills(ownerId);
       const fetched = res?.bills || [];
@@ -66,7 +68,7 @@ export default function OwnerBillsListModal({
     } finally {
       setLoading(false);
     }
-  }, [ownerId, contextBills.length, replaceWorkspaceOwnerBills]);
+  }, [ownerId, replaceWorkspaceOwnerBills]);
 
   useEffect(() => {
     loadBills();
@@ -276,10 +278,29 @@ export default function OwnerBillsListModal({
                         )}
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: 800, color: 'var(--primary, #1e40af)', padding: '10px 8px', fontVariantNumeric: 'tabular-nums' }}>
-                        Rs {Number(b.grandTotalBaqaya || 0).toLocaleString()}
+                        <div>Rs {Number(b.grandTotalBaqaya || 0).toLocaleString()}</div>
+                        {Number(b.totalPostBillSettled || 0) > 0 && (
+                          <div style={{ fontSize: 10, color: 'var(--success, #059669)', fontWeight: 600 }}>
+                            Issued Rs {Number(b.issuedNetPayable ?? (Number(b.grandTotalBaqaya || 0) + Number(b.totalPostBillSettled || 0))).toLocaleString()} · Bill Par −Rs {Number(b.totalPostBillSettled).toLocaleString()}
+                          </div>
+                        )}
                       </td>
                       <td style={{ textAlign: 'center', padding: '10px 4px' }} onClick={(e) => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 4 }}>
+                          {b.status !== 'draft' && (
+                            <button
+                              type="button"
+                              className="btn-icon"
+                              onClick={() => {
+                                onClose();
+                                onSelectBill?.(b, { focusPostBill: true });
+                              }}
+                              title="Bill Par Cash Wasooli / Claim Darj Karein"
+                              style={{ color: 'var(--success, #15803d)', cursor: 'pointer', background: 'transparent', border: 'none', padding: '2px 4px' }}
+                            >
+                              💵
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn-icon"
@@ -360,10 +381,28 @@ export default function OwnerBillsListModal({
                     <div>
                       <span style={{ color: 'var(--text-muted)' }}>Kul Baqaya:</span>{' '}
                       <strong style={{ color: 'var(--primary, #1e40af)', fontSize: 13 }}>Rs {Number(b.grandTotalBaqaya || 0).toLocaleString()}</strong>
+                      {Number(b.totalPostBillSettled || 0) > 0 && (
+                        <div style={{ fontSize: 10.5, color: 'var(--success, #059669)', fontWeight: 600 }}>
+                          Issued Rs {Number(b.issuedNetPayable ?? (Number(b.grandTotalBaqaya || 0) + Number(b.totalPostBillSettled || 0))).toLocaleString()} · Bill Par −Rs {Number(b.totalPostBillSettled).toLocaleString()}
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 8, flexWrap: 'wrap' }}>
+                    {b.status !== 'draft' && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          onClose();
+                          onSelectBill?.(b, { focusPostBill: true });
+                        }}
+                        style={{ fontSize: 12, padding: '4px 10px', color: 'var(--success, #15803d)', fontWeight: 700 }}
+                      >
+                        💵 Wasooli / Claim
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"

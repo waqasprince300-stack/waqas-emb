@@ -1,8 +1,46 @@
 // Shared image helpers for uploading slips / lot pictures as compressed base64 data URLs.
-// Mirrors the proven Party Ledger bill-image pipeline so payloads stay under typical proxy limits.
+// Uses async WebP (with JPEG fallback), binary-search quality tuning, single-canvas reuse,
+// and short-circuit fast paths so payloads stay compact without blocking the UI thread.
 
-/** Target max decoded size for a stored photo (JPEG). */
+/** Target max decoded size for a stored photo. */
 export const STORED_IMG_MAX_BYTES = 240 * 1024;
+
+/** Max raw PDF upload size accepted before conversion (5 MB). */
+export const MAX_PDF_BYTES = 5 * 1024 * 1024;
+
+let webpSupportedCache = null;
+
+/** Detect once whether this browser can encode image/webp data URLs via canvas. */
+export function supportsWebpEncode() {
+  if (webpSupportedCache !== null) return webpSupportedCache;
+  if (typeof document === 'undefined') {
+    webpSupportedCache = false;
+    return false;
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const out = canvas.toDataURL('image/webp');
+    webpSupportedCache = typeof out === 'string' && out.startsWith('data:image/webp');
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    webpSupportedCache = false;
+  }
+  return webpSupportedCache;
+}
+
+/** Approximate decoded byte size from a base64 data URL. */
+export function approxBytesFromDataUrl(dataUrl) {
+  const s = String(dataUrl || '');
+  const i = s.indexOf(',');
+  if (i === -1) return 0;
+  const b64 = s.slice(i + 1);
+  if (!b64) return 0;
+  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.max(0, (b64.length * 3) / 4 - pad);
+}
 
 /** Read a picked file into a stored value: data URL for images/PDFs, filename otherwise. */
 export function readFileAsStoredValue(file) {
@@ -11,23 +49,59 @@ export function readFileAsStoredValue(file) {
       resolve('');
       return;
     }
-    if (file.type.startsWith('image/') || file.type === 'application/pdf') {
+    if (file.type === 'application/pdf' && Number(file.size) > MAX_PDF_BYTES) {
+      reject(
+        new Error(
+          'PDF file is too large (max 5 MB). Please choose a smaller PDF or upload a photo.'
+        )
+      );
+      return;
+    }
+    if (file.type?.startsWith('image/') || file.type === 'application/pdf') {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(reader.error);
+      reader.onerror = () => reject(reader.error || new Error('Could not read file.'));
       reader.readAsDataURL(file);
       return;
     }
-    resolve(file.name);
+    resolve(file.name || '');
   });
 }
 
-function approxBytesFromDataUrl(dataUrl) {
-  const i = String(dataUrl || '').indexOf(',');
-  if (i === -1) return 0;
-  const b64 = dataUrl.slice(i + 1);
-  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
-  return (b64.length * 3) / 4 - pad;
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('Could not read encoded image.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function canvasToDataUrlAsync(canvas, mime, quality) {
+  if (typeof canvas.toBlob === 'function') {
+    return new Promise((resolve, reject) => {
+      try {
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              blobToDataUrl(blob).then(resolve, reject);
+            } else {
+              try {
+                resolve(canvas.toDataURL(mime, quality));
+              } catch (err) {
+                reject(err);
+              }
+            }
+          },
+          mime,
+          quality
+        );
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+  return Promise.resolve(canvas.toDataURL(mime, quality));
 }
 
 function dataUrlToImage(dataUrl) {
@@ -39,8 +113,129 @@ function dataUrlToImage(dataUrl) {
   });
 }
 
-async function compressImageDataUrl(dataUrl, maxBytes = STORED_IMG_MAX_BYTES) {
+function normalizeOptions(optionsOrMaxBytes) {
+  if (typeof optionsOrMaxBytes === 'number' && Number.isFinite(optionsOrMaxBytes)) {
+    return {
+      maxBytes: optionsOrMaxBytes,
+      maxEdge: 1600,
+      preferWebp: true,
+      initialQuality: 0.86,
+      minQuality: 0.28,
+      minEdge: 200,
+      forceReencode: false,
+    };
+  }
+  const o = optionsOrMaxBytes && typeof optionsOrMaxBytes === 'object' ? optionsOrMaxBytes : {};
+  return {
+    maxBytes: Number.isFinite(o.maxBytes) ? o.maxBytes : STORED_IMG_MAX_BYTES,
+    maxEdge: Number.isFinite(o.maxEdge) ? o.maxEdge : 1600,
+    preferWebp: o.preferWebp !== false,
+    initialQuality: Number.isFinite(o.initialQuality) ? o.initialQuality : 0.86,
+    minQuality: Number.isFinite(o.minQuality) ? o.minQuality : 0.28,
+    minEdge: Number.isFinite(o.minEdge) ? o.minEdge : 200,
+    forceReencode: Boolean(o.forceReencode),
+  };
+}
+
+function drawSourceToCanvas(canvas, ctx, source, srcWidth, srcHeight, edge) {
+  const longSide = Math.max(1, srcWidth, srcHeight);
+  const scale = Math.min(1, edge / longSide);
+  const tw = Math.max(1, Math.round(srcWidth * scale));
+  const th = Math.max(1, Math.round(srcHeight * scale));
+  if (canvas.width !== tw || canvas.height !== th) {
+    canvas.width = tw;
+    canvas.height = th;
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, tw, th);
+  ctx.drawImage(source, 0, 0, tw, th);
+}
+
+async function compressDrawableSource(source, width, height, opts) {
+  const mime = opts.preferWebp && supportsWebpEncode() ? 'image/webp' : 'image/jpeg';
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not initialize image compressor.');
+  }
+
+  try {
+    const naturalLong = Math.max(1, width, height);
+    let edge = Math.min(opts.maxEdge, naturalLong);
+    let lastOut = '';
+
+    for (let round = 0; round < 6; round += 1) {
+      drawSourceToCanvas(canvas, ctx, source, width, height, edge);
+
+      const highOut = await canvasToDataUrlAsync(canvas, mime, opts.initialQuality);
+      lastOut = highOut;
+      if (approxBytesFromDataUrl(highOut) <= opts.maxBytes) {
+        return highOut;
+      }
+
+      const lowOut = await canvasToDataUrlAsync(canvas, mime, opts.minQuality);
+      lastOut = lowOut;
+      if (approxBytesFromDataUrl(lowOut) <= opts.maxBytes) {
+        let lo = opts.minQuality;
+        let hi = opts.initialQuality;
+        let best = lowOut;
+        for (let iter = 0; iter < 4; iter += 1) {
+          const mid = (lo + hi) / 2;
+          const midOut = await canvasToDataUrlAsync(canvas, mime, mid);
+          if (approxBytesFromDataUrl(midOut) <= opts.maxBytes) {
+            best = midOut;
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        return best;
+      }
+
+      const nextEdge = Math.round(edge * 0.75);
+      if (nextEdge < opts.minEdge || nextEdge >= edge) {
+        break;
+      }
+      edge = nextEdge;
+    }
+
+    if (approxBytesFromDataUrl(lastOut) > opts.maxBytes) {
+      const safetyEdge = Math.min(180, naturalLong);
+      drawSourceToCanvas(canvas, ctx, source, width, height, safetyEdge);
+      const qualities = [0.72, 0.52, 0.36, 0.24];
+      for (const q of qualities) {
+        lastOut = await canvasToDataUrlAsync(canvas, mime, q);
+        if (approxBytesFromDataUrl(lastOut) <= opts.maxBytes) {
+          return lastOut;
+        }
+      }
+    }
+
+    return lastOut;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+function getCreateImageBitmapFn() {
+  if (typeof window !== 'undefined' && typeof window.createImageBitmap === 'function') {
+    return window.createImageBitmap.bind(window);
+  }
+  if (typeof globalThis !== 'undefined' && typeof globalThis.createImageBitmap === 'function') {
+    return globalThis.createImageBitmap.bind(globalThis);
+  }
+  return null;
+}
+
+/** Resize and compress a base64 image data URL under maxBytes. */
+export async function compressImageDataUrl(dataUrl, optionsOrMaxBytes = STORED_IMG_MAX_BYTES) {
   if (!dataUrl || !/^data:image\//i.test(dataUrl)) return dataUrl;
+  const opts = normalizeOptions(optionsOrMaxBytes);
+
+  if (!opts.forceReencode && approxBytesFromDataUrl(dataUrl) <= opts.maxBytes) {
+    return dataUrl;
+  }
 
   let img;
   try {
@@ -49,58 +244,75 @@ async function compressImageDataUrl(dataUrl, maxBytes = STORED_IMG_MAX_BYTES) {
     throw new Error('Could not read this image (try JPG/PNG or a smaller file).');
   }
 
-  const mime = 'image/jpeg';
-  let maxEdge = Math.min(1600, Math.max(img.width, img.height));
-  let quality = 0.86;
-
-  const encode = (edge, q) => {
-    const long = Math.max(img.width, img.height);
-    const scale = Math.min(1, edge / long);
-    const tw = Math.max(1, Math.round(img.width * scale));
-    const th = Math.max(1, Math.round(img.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = tw;
-    canvas.height = th;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, tw, th);
-    ctx.drawImage(img, 0, 0, tw, th);
-    return canvas.toDataURL(mime, q);
-  };
-
-  let out = encode(maxEdge, quality);
-  for (let i = 0; i < 22 && approxBytesFromDataUrl(out) > maxBytes; i += 1) {
-    if (quality > 0.28) {
-      quality -= 0.06;
-      out = encode(maxEdge, quality);
-    } else {
-      maxEdge = Math.round(maxEdge * 0.82);
-      if (maxEdge < 200) break;
-      quality = 0.82;
-      out = encode(maxEdge, quality);
-    }
-  }
-  if (approxBytesFromDataUrl(out) > maxBytes) {
-    maxEdge = 180;
-    quality = 0.72;
-    out = encode(maxEdge, quality);
-    for (let i = 0; i < 8 && approxBytesFromDataUrl(out) > maxBytes; i += 1) {
-      quality = Math.max(0.22, quality - 0.08);
-      out = encode(maxEdge, quality);
-    }
-  }
-  return out;
+  return compressDrawableSource(img, img.width, img.height, opts);
 }
 
 /** Compress images (leaves PDFs / filenames untouched) before storing. */
-export async function finalizeStoredImage(stored) {
+export async function finalizeStoredImage(stored, optionsOrMaxBytes) {
   if (!stored) return '';
-  if (/^data:image\//i.test(String(stored))) return compressImageDataUrl(stored);
+  if (/^data:image\//i.test(String(stored))) {
+    return compressImageDataUrl(stored, optionsOrMaxBytes);
+  }
   return stored;
 }
 
 /** Pick a file, then return the compressed stored value ready to save. */
-export async function fileToFinalizedImage(file) {
-  const raw = await readFileAsStoredValue(file);
-  return finalizeStoredImage(raw);
+export async function fileToFinalizedImage(file, optionsOrMaxBytes) {
+  if (!file) return '';
+  const opts = normalizeOptions(optionsOrMaxBytes);
+
+  if (file.type === 'application/pdf') {
+    return readFileAsStoredValue(file);
+  }
+
+  if (file.type && file.type.startsWith('image/')) {
+    const createBitmap = getCreateImageBitmapFn();
+    if (createBitmap) {
+      let bitmap = null;
+      let bitmapFailed = false;
+      try {
+        bitmap = await createBitmap(file);
+        const w = bitmap.width;
+        const h = bitmap.height;
+        const alreadySmallEnough =
+          !opts.forceReencode &&
+          Number(file.size) > 0 &&
+          file.size <= opts.maxBytes &&
+          Math.max(w, h) <= opts.maxEdge &&
+          (file.type === 'image/webp' || file.type === 'image/jpeg');
+        if (alreadySmallEnough) {
+          bitmap.close?.();
+          bitmap = null;
+          return await readFileAsStoredValue(file);
+        }
+        return await compressDrawableSource(bitmap, w, h, opts);
+      } catch {
+        bitmapFailed = true;
+      } finally {
+        bitmap?.close?.();
+      }
+      if (!bitmapFailed) return '';
+    }
+
+    const raw = await readFileAsStoredValue(file);
+    if (!raw || !/^data:image\//i.test(raw)) return raw;
+    let img;
+    try {
+      img = await dataUrlToImage(raw);
+    } catch {
+      throw new Error('Could not read this image (try JPG/PNG or a smaller file).');
+    }
+    const alreadySmallEnough =
+      !opts.forceReencode &&
+      Number(file.size) > 0 &&
+      file.size <= opts.maxBytes &&
+      Math.max(img.width, img.height) <= opts.maxEdge &&
+      (file.type === 'image/webp' || file.type === 'image/jpeg');
+    if (alreadySmallEnough) {
+      return raw;
+    }
+    return compressDrawableSource(img, img.width, img.height, opts);
+  }
+
+  return readFileAsStoredValue(file);
 }

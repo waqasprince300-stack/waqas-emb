@@ -148,15 +148,63 @@ export function peekAnonymousKhataState() {
   return null;
 }
 
+export function isKhataCacheTrimmed(scopeUserId) {
+  try {
+    return localStorage.getItem(`${getKhataStorageKey(scopeUserId)}::trimmed`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function stripEntryImagesForCache(entries) {
+  if (!Array.isArray(entries)) return [];
+  return entries.map((e) => {
+    if (!e || (!e.billImage && !e.imageUrl)) return e;
+    const { billImage: _b, imageUrl: _i, ...rest } = e;
+    return rest;
+  });
+}
+
 export function saveKhataState(state, scopeUserId) {
   const storageKey = getKhataStorageKey(scopeUserId);
+  const trimmedKey = `${storageKey}::trimmed`;
   const payload = {
     businesses: state.businesses,
     activeBusinessId: state.activeBusinessId,
     contacts: state.contacts,
     entries: state.entries,
   };
-  localStorage.setItem(storageKey, JSON.stringify(payload));
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(payload));
+    try {
+      localStorage.removeItem(trimmedKey);
+    } catch {
+      /* ignore */
+    }
+    return { ok: true, trimmed: false };
+  } catch (err) {
+    // For cloud-synced logged-in accounts, fall back to caching text/accounting entries without
+    // base64 bill images so localStorage quota limits never abort React hydration or lose numbers.
+    // For anonymous local-only accounts, never strip images from localStorage silently.
+    if (scopeUserId) {
+      try {
+        const slimPayload = {
+          ...payload,
+          entries: stripEntryImagesForCache(payload.entries),
+        };
+        localStorage.setItem(storageKey, JSON.stringify(slimPayload));
+        try {
+          localStorage.setItem(trimmedKey, '1');
+        } catch {
+          /* ignore */
+        }
+        return { ok: true, trimmed: true };
+      } catch {
+        return { ok: false, trimmed: false, error: err };
+      }
+    }
+    return { ok: false, trimmed: false, error: err };
+  }
 }
 
 export function contactBalance(contactId, entries) {

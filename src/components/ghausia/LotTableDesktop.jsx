@@ -9,7 +9,7 @@ import { STATUS_OPTIONS } from '../../utils/ghausiaHelpers';
 import { lotStatusTone, isPairedWithPrevious } from '../../utils/lotStatusVisuals';
 import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
 
-export default function LotTableDesktop({
+function LotTableDesktop({
   filtered,
   paginatedLots,
   search,
@@ -386,3 +386,5 @@ export default function LotTableDesktop({
     </div>
   );
 }
+
+export default React.memo(LotTableDesktop);

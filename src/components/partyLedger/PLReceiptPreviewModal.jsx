@@ -25,14 +25,17 @@ export default function PLReceiptPreviewModal({
         <img
           src={receiptPreview.src}
           alt="Receipt"
+          decoding="async"
           style={{
             maxWidth: '100%',
             maxHeight: '78vh',
             width: 'auto',
             height: 'auto',
+            objectFit: 'contain',
             display: 'block',
             margin: '0 auto',
             borderRadius: 8,
+            background: 'var(--primary-bg, #f3f4f6)',
           }}
         />
       )}
@@ -53,12 +56,16 @@ export default function PLReceiptPreviewModal({
         <img
           src={receiptPreview.src}
           alt="Receipt"
+          loading="lazy"
+          decoding="async"
           style={{
             maxWidth: '100%',
             maxHeight: '78vh',
+            objectFit: 'contain',
             display: 'block',
             margin: '0 auto',
             borderRadius: 8,
+            background: 'var(--primary-bg, #f3f4f6)',
           }}
         />
       )}

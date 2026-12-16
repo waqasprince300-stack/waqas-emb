@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
 import { Modal, FormGroup } from '../UI';
+import LoaderDashboard from '../LoaderDashboard';
 import { latestDateFrom, formatDisplayDateTime, DateRangeSelect, isWithinDateRange, parseDateValue } from '../../utils/dateFilters';
 import { getBusinessBillAmount } from '../../utils/partyBillPrivacy';
 import { normalizedBusinessOwnerId } from '../../utils/businessWorkspace';
@@ -7,9 +8,23 @@ import apiService from '../../services/api';
 import PaymentSlipCell from '../receipt/PaymentSlipCell';
 import { formatLakhCrore } from '../../utils/numberToWords';
 import { useApp } from '../../context/AppContext';
-import OwnerBillModal from './OwnerBillModal';
-import OwnerBillsListModal from './OwnerBillsListModal';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
+
+const OwnerBillModal = lazy(() =>
+  import(/* webpackChunkName: "owner-bill-modal" */ './OwnerBillModal')
+);
+const OwnerBillsListModal = lazy(() =>
+  import(/* webpackChunkName: "owner-bills-list-modal" */ './OwnerBillsListModal')
+);
+
+const nestedModalFallback = (
+  <div
+    className="modal-overlay"
+    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1250 }}
+  >
+    <LoaderDashboard height={28} width={28} />
+  </div>
+);
 import { billBelongsToWorkspace, computeOwnerBillNextDefaults, sortOwnerBillsNewestFirst } from '../../utils/ownerBillDefaults';
 import { isAutoOwnerLotSettlement, isOwnerPartyMatch } from '../../utils/paymentDisplay';
 import { ownerSettledAmountForLot } from '../../utils/lotKeyHelpers';
@@ -180,6 +195,7 @@ export default function OwnerLedgerModal({
   const [showBillModal, setShowBillModal] = useState(false);
   const [showBillsList, setShowBillsList] = useState(false);
   const [selectedBillToView, setSelectedBillToView] = useState(null);
+  const [focusPostBillOnOpen, setFocusPostBillOnOpen] = useState(false);
 
   const [dateRange, setDateRange] = useState('all');
   const [customDateRange, setCustomDateRange] = useState({ start: '', end: '' });
@@ -420,9 +436,31 @@ export default function OwnerLedgerModal({
 
   let owedRunning = 0; // Positive means Owner owes us
   const withBalance = [];
-  for (const row of raw) {
+  for (let idx = 0; idx < raw.length; idx++) {
+    const row = raw[idx];
     if (row.paymentType === 'Tally' && row.tallyBaqaya != null) {
-      owedRunning = row.tallyBaqaya;
+      let laterLinkedCash = 0;
+      const tallyBillId = String(row.payment?.ownerBillId || '').trim();
+      if (tallyBillId) {
+        const billObj = billsById.get(tallyBillId);
+        const linkedIds = new Set([
+          ...((billObj?.paymentsReceived || []).map((x) => String(x.paymentId || '').trim()).filter(Boolean)),
+          ...((billObj?.postBillSettlements || []).map((x) => String(x.paymentId || '').trim()).filter(Boolean)),
+        ]);
+        for (let j = idx + 1; j < raw.length; j++) {
+          const nextRow = raw[j];
+          if (nextRow.paymentType === 'Tally') break;
+          if (nextRow.kind === 'paid' && nextRow.paymentType === 'Received') {
+            const belongsToThisBill =
+              String(nextRow.payment?.ownerBillId || '').trim() === tallyBillId ||
+              linkedIds.has(String(nextRow.id || ''));
+            if (belongsToThisBill) {
+              laterLinkedCash += Number(nextRow.received || 0);
+            }
+          }
+        }
+      }
+      owedRunning = row.tallyBaqaya + laterLinkedCash;
     } else {
       owedRunning += row.billed - row.received;
     }
@@ -812,7 +850,11 @@ export default function OwnerLedgerModal({
               const subtitle =
                 t.kind === 'paid'
                   ? [
-                      t.paymentType === 'Received' ? 'Received from owner' : t.note || 'Payment',
+                      t.paymentType === 'Received'
+                        ? t.payment?.billSettlementStage === 'post_bill' && t.payment?.billedInBillNo
+                          ? `Received from owner (Bill #${t.payment.billedInBillNo} Post-Bill)`
+                          : 'Received from owner'
+                        : t.note || 'Payment',
                       t.linkedLot ? `Lot: ${t.linkedLot}` : '',
                       t.paymentType === 'Received' && t.note ? t.note : '',
                     ]
@@ -1028,13 +1070,15 @@ export default function OwnerLedgerModal({
         />
       )}
       {showBillModal && (
-        <OwnerBillModal
-          key={`ledger-bill-${ownerId}-${selectedBillToView?.id || selectedBillToView?._id || 'new'}`}
+        <Suspense fallback={nestedModalFallback}>
+          <OwnerBillModal
+          key={`ledger-bill-${ownerId}-${selectedBillToView?.id || selectedBillToView?._id || 'new'}-${focusPostBillOnOpen ? 'settle' : 'view'}`}
           ownerId={ownerId}
           ownerName={ownerName}
           candidateLots={billModalCandidateLots}
           candidatePayments={ownerPayments}
           existingBill={selectedBillToView}
+          initialFocusPostBill={focusPostBillOnOpen}
           initialPreviousBalance={billsDefaults?.lastSabqaBaqaya != null ? Number(billsDefaults.lastSabqaBaqaya) : netBalance}
           initialFirstBillAnchorMs={firstBillAnchorMs}
           workspaceOptions={!selectedBillToView && workspaceOptions.length > 1 ? workspaceOptions : []}
@@ -1042,6 +1086,7 @@ export default function OwnerLedgerModal({
           onRefreshPayments={() => void onRefresh?.()}
           onClose={() => {
             setShowBillModal(false);
+            setFocusPostBillOnOpen(false);
             setSelectedBillToView(null);
           }}
           onSaved={(savedBill) => {
@@ -1064,20 +1109,24 @@ export default function OwnerLedgerModal({
             onRefresh?.();
             fetchBills();
           }}
-        />
+          />
+        </Suspense>
       )}
       {showBillsList && (
-        <OwnerBillsListModal
+        <Suspense fallback={nestedModalFallback}>
+          <OwnerBillsListModal
           ownerId={ownerId}
           ownerName={ownerName}
           workspaceOptions={workspaceOptions.length > 1 ? workspaceOptions : []}
           onSwitchOwner={workspaceOptions.length > 1 ? onSwitchOwner : null}
           onClose={() => setShowBillsList(false)}
-          onSelectBill={(b) => {
+          onSelectBill={(b, opts) => {
+            setFocusPostBillOnOpen(Boolean(opts?.focusPostBill));
             setSelectedBillToView(b);
             setShowBillModal(true);
           }}
           onCreateNew={() => {
+            setFocusPostBillOnOpen(false);
             setSelectedBillToView(null);
             setShowBillModal(true);
           }}
@@ -1091,7 +1140,8 @@ export default function OwnerLedgerModal({
             onRefresh?.();
             fetchBills();
           }}
-        />
+          />
+        </Suspense>
       )}
     </Modal>
   );

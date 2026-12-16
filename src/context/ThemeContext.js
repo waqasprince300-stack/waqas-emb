@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 const ThemeContext = createContext();
 
@@ -99,17 +99,22 @@ export function ThemeProvider({ children }) {
   }, [theme]);
 
   // Cycle through themes: system -> light -> dark -> dark-iphone -> system
-  const toggleTheme = () => {
+  const toggleTheme = useCallback(() => {
     setTheme((prevTheme) => {
       if (prevTheme === 'system') return 'light';
       if (prevTheme === 'light') return 'dark';
       if (prevTheme === 'dark') return 'dark-iphone';
       return 'system';
     });
-  };
+  }, []);
+
+  const value = useMemo(
+    () => ({ theme, setTheme, toggleTheme }),
+    [theme, toggleTheme]
+  );
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, toggleTheme }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );

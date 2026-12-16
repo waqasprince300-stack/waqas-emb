@@ -81,6 +81,7 @@ export default function ImageUploader({
   const inputRef = useRef(null);
   const rootRef = useRef(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(null);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState(null);
 
@@ -94,22 +95,26 @@ export default function ImageUploader({
       if (!list.length || disabled) return;
       const base = replace && max === 1 ? [] : images;
       if (!replace && base.length >= max) return;
+      const room = Math.max(0, max - base.length);
+      const chosen = list.slice(0, room);
+      if (!chosen.length) return;
       setError('');
       setBusy(true);
+      setProgress({ done: 0, total: chosen.length });
       try {
-        const room = Math.max(0, max - base.length);
-        const chosen = list.slice(0, room);
         const finalized = [];
-        for (const file of chosen) {
+        for (let i = 0; i < chosen.length; i += 1) {
           // eslint-disable-next-line no-await-in-loop
-          const stored = await fileToFinalizedImage(file);
+          const stored = await fileToFinalizedImage(chosen[i]);
           if (stored) finalized.push(stored);
+          setProgress({ done: i + 1, total: chosen.length });
         }
         if (finalized.length) onChange([...base, ...finalized]);
       } catch (err) {
         setError(err?.message || 'Could not add this picture.');
       } finally {
         setBusy(false);
+        setProgress(null);
       }
     },
     [disabled, images, max, onChange]
@@ -147,16 +152,16 @@ export default function ImageUploader({
     setBusy(true);
     try {
       const files = await filesFromClipboardApi();
-      setBusy(false);
-      pasteClipboardFiles(files);
+      await addFiles(files, { replace: max === 1 && images.length >= 1 });
     } catch (err) {
-      setBusy(false);
       const name = err?.name || '';
       if (name === 'NotAllowedError') {
         setError('Clipboard permission denied. Allow paste when asked, or use Add slip → Gallery.');
       } else {
         setError(err?.message || 'Could not paste from clipboard.');
       }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -274,7 +279,16 @@ export default function ImageUploader({
                   <img
                     src={src}
                     alt=""
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    width={thumbSize}
+                    height={thumbSize}
+                    loading="lazy"
+                    decoding="async"
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      background: 'var(--primary-bg, #f3f4f6)',
+                    }}
                   />
                 )}
               </button>
@@ -324,7 +338,14 @@ export default function ImageUploader({
             style={tileBtnStyle}
           >
             {busy ? (
-              <Loader />
+              <>
+                <Loader />
+                {progress && progress.total > 1 ? (
+                  <span style={{ fontSize: 10, fontWeight: 600 }}>
+                    {progress.done}/{progress.total}
+                  </span>
+                ) : null}
+              </>
             ) : (
               <>
                 <span style={{ fontSize: 22, lineHeight: 1 }}>+</span>
@@ -350,7 +371,14 @@ export default function ImageUploader({
             }}
           >
             {busy ? (
-              <Loader />
+              <>
+                <Loader />
+                {progress && progress.total > 1 ? (
+                  <span style={{ fontSize: 10, fontWeight: 600 }}>
+                    {progress.done}/{progress.total}
+                  </span>
+                ) : null}
+              </>
             ) : (
               <>
                 <span style={{ fontSize: 18, lineHeight: 1 }} aria-hidden>
@@ -386,6 +414,12 @@ export default function ImageUploader({
         ) : null}
       </div>
 
+      {busy && progress && progress.total > 1 && (
+        <div style={{ marginTop: 4, fontSize: 11, color: 'var(--text-secondary)' }}>
+          Compressing image {Math.min(progress.done + 1, progress.total)} of {progress.total}…
+        </div>
+      )}
+
       {error && <div style={{ marginTop: 4, fontSize: 11, color: 'var(--danger, #dc2626)' }}>{error}</div>}
 
       {preview && (
@@ -405,7 +439,16 @@ export default function ImageUploader({
             <img
               src={preview.src}
               alt=""
-              style={{ maxWidth: '100%', borderRadius: 8, display: 'block', margin: '0 auto' }}
+              decoding="async"
+              style={{
+                maxWidth: '100%',
+                maxHeight: '78vh',
+                objectFit: 'contain',
+                borderRadius: 8,
+                display: 'block',
+                margin: '0 auto',
+                background: 'var(--primary-bg, #f3f4f6)',
+              }}
             />
           )}
         </Modal>

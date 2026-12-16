@@ -36,23 +36,27 @@ function usePushNotificationsInternal({ isAuthenticated = false, userId = '', us
   const [error, setError] = useState(null);
   const syncedUserKeyRef = useRef('');
 
-  // Check existing push subscription status
-  const checkSubscription = useCallback(async () => {
-    if (!isSupported) return false;
+  const getCurrentPushSubscription = useCallback(async () => {
+    if (!isSupported) return { registration: null, subscription: null };
     try {
       if ('Notification' in window) {
         setPermission(Notification.permission);
       }
       const registration = await navigator.serviceWorker.ready;
-      const sub = await registration.pushManager.getSubscription();
-      const active = Boolean(sub);
-      setIsSubscribed(active);
-      return active;
+      const subscription = await registration.pushManager.getSubscription();
+      setIsSubscribed(Boolean(subscription));
+      return { registration, subscription };
     } catch (e) {
       console.warn('[usePushNotifications] check error:', e);
-      return false;
+      return { registration: null, subscription: null };
     }
   }, [isSupported]);
+
+  // Check existing push subscription status
+  const checkSubscription = useCallback(async () => {
+    const { subscription } = await getCurrentPushSubscription();
+    return Boolean(subscription);
+  }, [getCurrentPushSubscription]);
 
   // Request permission & subscribe to push notifications
   const subscribeToPush = useCallback(async () => {
@@ -99,6 +103,14 @@ function usePushNotificationsInternal({ isAuthenticated = false, userId = '', us
       // Send subscription object to backend API
       const subPayload = subscription.toJSON ? subscription.toJSON() : subscription;
       await apiService.subscribePushNotification(subPayload);
+      try {
+        const userKey = String(userId || 'auth');
+        if (subscription?.endpoint) {
+          sessionStorage.setItem(`push_synced_ep_${userKey}`, subscription.endpoint);
+        }
+      } catch {
+        /* ignore sessionStorage errors */
+      }
 
       setIsSubscribed(true);
       setLoading(false);
@@ -109,32 +121,50 @@ function usePushNotificationsInternal({ isAuthenticated = false, userId = '', us
       setError(errMsg);
       throw err;
     }
-  }, [isSupported]);
+  }, [isSupported, userId]);
 
   // If user already granted permission, ensure backend has their active push token silently once per user session
   useEffect(() => {
     const isPushRoleEligible = !userRole || userRole === 'admin' || userRole === 'party';
     if (!isAuthenticated || !isSupported || !isPushRoleEligible) {
       syncedUserKeyRef.current = '';
-      return;
+      return undefined;
     }
     const userKey = String(userId || 'auth');
-    if (syncedUserKeyRef.current === userKey) return;
+    if (syncedUserKeyRef.current === userKey) return undefined;
 
-    checkSubscription().then(async () => {
-      if (Notification.permission === 'granted' && autoSyncIfGranted) {
+    let cancelled = false;
+    getCurrentPushSubscription().then(async ({ registration, subscription }) => {
+      if (cancelled) return;
+      if (Notification.permission === 'granted' && autoSyncIfGranted && registration) {
         syncedUserKeyRef.current = userKey;
         try {
-          const reg = await navigator.serviceWorker.ready;
-          let sub = await reg.pushManager.getSubscription();
+          let sub = subscription;
           if (!sub) {
-            sub = await reg.pushManager.subscribe({
+            sub = await registration.pushManager.subscribe({
               userVisibleOnly: true,
               applicationServerKey: urlBase64ToUint8Array(PUBLIC_VAPID_KEY),
             });
           }
+          if (cancelled) return;
+          const endpoint = String(sub?.endpoint || '');
+          let alreadySynced = false;
+          try {
+            alreadySynced = Boolean(endpoint && sessionStorage.getItem(`push_synced_ep_${userKey}`) === endpoint);
+          } catch {
+            /* ignore */
+          }
+          if (alreadySynced) {
+            setIsSubscribed(true);
+            return;
+          }
           const payload = sub.toJSON ? sub.toJSON() : sub;
           await apiService.subscribePushNotification(payload);
+          try {
+            if (endpoint) sessionStorage.setItem(`push_synced_ep_${userKey}`, endpoint);
+          } catch {
+            /* ignore */
+          }
           setIsSubscribed(true);
         } catch (e) {
           syncedUserKeyRef.current = '';
@@ -142,7 +172,10 @@ function usePushNotificationsInternal({ isAuthenticated = false, userId = '', us
         }
       }
     });
-  }, [isAuthenticated, userId, userRole, isSupported, autoSyncIfGranted, checkSubscription]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, userId, userRole, isSupported, autoSyncIfGranted, getCurrentPushSubscription]);
 
   return useMemo(
     () => ({

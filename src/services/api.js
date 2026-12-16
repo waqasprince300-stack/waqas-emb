@@ -831,6 +831,17 @@ class ApiService {
     );
   }
 
+  async addOwnerBillSettlement(billId, data, businessOwnerId) {
+    return this.request(
+      `/ownerBills/${billId}/settlements`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      },
+      { businessOwnerId }
+    );
+  }
+
   // Rate Calculations
   async getRateCalculations() {
     return this.request('/rateCalculations');

@@ -1,5 +1,7 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { apiService } from '../services/api';
+
+const NOTIFICATION_REFRESH_COOLDOWN_MS = 5000;
 
 const PARTY_LEDGER_NOTIFICATION_TYPES = new Set([
   'lot_rejected',
@@ -11,6 +13,35 @@ const PARTY_LEDGER_NOTIFICATION_TYPES = new Set([
   'bill_revision_approved',
   'bill_revision_rejected',
 ]);
+
+function sameNotificationsList(prev, next) {
+  if (prev === next) return true;
+  if (!Array.isArray(prev) || !Array.isArray(next) || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (String(a?.id || a?._id || '') !== String(b?.id || b?._id || '')) return false;
+    if ((a?.readAt || null) !== (b?.readAt || null)) return false;
+    if ((a?.updatedAt || null) !== (b?.updatedAt || null)) return false;
+    if ((a?.title || '') !== (b?.title || '')) return false;
+    if ((a?.message || '') !== (b?.message || '')) return false;
+  }
+  return true;
+}
+
+function sameAnnouncement(prev, next) {
+  if (prev === next) return true;
+  if (!prev && !next) return true;
+  if (!prev || !next) return false;
+  return (
+    String(prev.id || prev._id || '') === String(next.id || next._id || '') &&
+    (prev.title || '') === (next.title || '') &&
+    (prev.body || '') === (next.body || '') &&
+    (prev.severity || '') === (next.severity || '') &&
+    Boolean(prev.isActive) === Boolean(next.isActive) &&
+    (prev.updatedAt || null) === (next.updatedAt || null)
+  );
+}
 
 export function matchesNotificationContext(n, { category, type, types, lotId } = {}) {
   if (!n) return false;
@@ -34,29 +65,52 @@ export function useNotificationsData({ isAuthenticated, userRole, userId = '' })
   const [activeAnnouncement, setActiveAnnouncement] = useState(null);
   const [partyMotivation, setPartyMotivation] = useState(null);
   const hasFetchedOnceRef = useRef(false);
+  const inFlightRef = useRef(null);
+  const lastFetchedAtRef = useRef(0);
 
-  const refreshNotifications = useCallback(async () => {
-    if (!isAuthenticated) return;
-    if (userRole !== 'admin' && userRole !== 'party') return;
-    try {
-      const [list, countRes, broadcasts] = await Promise.all([
-        apiService.getNotifications(),
-        apiService.getNotificationUnreadCount(),
-        apiService.getActiveBroadcasts(),
-      ]);
-      hasFetchedOnceRef.current = true;
-      setNotifications(Array.isArray(list) ? list : []);
-      setNotificationUnreadCount(Number(countRes?.count) || 0);
-
-      if (Array.isArray(broadcasts) && broadcasts.length > 0) {
-        setActiveAnnouncement(broadcasts[0]);
-      } else {
-        setActiveAnnouncement(null);
+  const refreshNotifications = useCallback(
+    async ({ force = false } = {}) => {
+      if (!isAuthenticated) return undefined;
+      if (userRole !== 'admin' && userRole !== 'party') return undefined;
+      if (inFlightRef.current) return inFlightRef.current;
+      if (
+        !force &&
+        lastFetchedAtRef.current > 0 &&
+        Date.now() - lastFetchedAtRef.current < NOTIFICATION_REFRESH_COOLDOWN_MS
+      ) {
+        return undefined;
       }
-    } catch (err) {
-      console.warn('Notifications refresh failed', err);
-    }
-  }, [isAuthenticated, userRole]);
+
+      const promise = (async () => {
+        try {
+          const [list, countRes, broadcasts] = await Promise.all([
+            apiService.getNotifications(),
+            apiService.getNotificationUnreadCount(),
+            apiService.getActiveBroadcasts(),
+          ]);
+          hasFetchedOnceRef.current = true;
+          lastFetchedAtRef.current = Date.now();
+          const nextList = Array.isArray(list) ? list : [];
+          const nextCount = Number(countRes?.count) || 0;
+          const nextAnn = Array.isArray(broadcasts) && broadcasts.length > 0 ? broadcasts[0] : null;
+
+          setNotifications((prev) => (sameNotificationsList(prev, nextList) ? prev : nextList));
+          setNotificationUnreadCount((prev) => (prev === nextCount ? prev : nextCount));
+          setActiveAnnouncement((prev) => (sameAnnouncement(prev, nextAnn) ? prev : nextAnn));
+        } catch (err) {
+          console.warn('Notifications refresh failed', err);
+        } finally {
+          if (inFlightRef.current === promise) {
+            inFlightRef.current = null;
+          }
+        }
+      })();
+
+      inFlightRef.current = promise;
+      return promise;
+    },
+    [isAuthenticated, userRole]
+  );
 
   const refreshPartyMotivation = useCallback(async () => {
     if (!isAuthenticated || userRole !== 'party') return;
@@ -133,6 +187,8 @@ export function useNotificationsData({ isAuthenticated, userRole, userId = '' })
 
   useEffect(() => {
     hasFetchedOnceRef.current = false;
+    lastFetchedAtRef.current = 0;
+    inFlightRef.current = null;
     setNotifications([]);
     setNotificationUnreadCount(0);
     setPendingLotNotice(null);
@@ -141,30 +197,46 @@ export function useNotificationsData({ isAuthenticated, userRole, userId = '' })
     if (!isAuthenticated || (userRole !== 'admin' && userRole !== 'party')) {
       return undefined;
     }
-    void refreshNotifications();
+    void refreshNotifications({ force: true });
     if (userRole === 'party') {
       void refreshPartyMotivation();
     }
     return undefined;
   }, [isAuthenticated, userRole, userId, refreshNotifications, refreshPartyMotivation]);
 
-  return {
-    notifications,
-    setNotifications,
-    notificationUnreadCount,
-    setNotificationUnreadCount,
-    pendingLotNotice,
-    setPendingLotNotice,
-    activeAnnouncement,
-    setActiveAnnouncement,
-    partyMotivation,
-    setPartyMotivation,
-    refreshNotifications,
-    refreshPartyMotivation,
-    markNotificationRead,
-    markAllNotificationsRead,
-    markNotificationsReadByContext,
-    applyLocalNotificationsReadByContext,
-    clearPendingLotNotice,
-  };
+  return useMemo(
+    () => ({
+      notifications,
+      setNotifications,
+      notificationUnreadCount,
+      setNotificationUnreadCount,
+      pendingLotNotice,
+      setPendingLotNotice,
+      activeAnnouncement,
+      setActiveAnnouncement,
+      partyMotivation,
+      setPartyMotivation,
+      refreshNotifications,
+      refreshPartyMotivation,
+      markNotificationRead,
+      markAllNotificationsRead,
+      markNotificationsReadByContext,
+      applyLocalNotificationsReadByContext,
+      clearPendingLotNotice,
+    }),
+    [
+      notifications,
+      notificationUnreadCount,
+      pendingLotNotice,
+      activeAnnouncement,
+      partyMotivation,
+      refreshNotifications,
+      refreshPartyMotivation,
+      markNotificationRead,
+      markAllNotificationsRead,
+      markNotificationsReadByContext,
+      applyLocalNotificationsReadByContext,
+      clearPendingLotNotice,
+    ]
+  );
 }

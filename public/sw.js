@@ -1,4 +1,4 @@
-const CACHE_NAME = 'seam-grace-v4';
+const CACHE_NAME = 'seam-grace-v6';
 const urlsToCache = [
   '/',
   '/index.html',
@@ -35,7 +35,28 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return;
+  if (url.pathname.includes('.hot-update.')) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/socket.io/')) return;
+
+  // Cache-first ONLY for CRA content-hashed immutable production static assets (e.g. main.1a2b3c4d.js)
+  if (url.pathname.startsWith('/static/') && /\.[0-9a-f]{8,}\./i.test(url.pathname)) {
+    event.respondWith(
+      caches.match(req).then(cached => {
+        if (cached) return cached;
+        return fetch(req).then(res => {
+          if (res && res.ok && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(req, clone)).catch(() => {});
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-first for HTML navigations, manifest, logo, and dynamic paths so fresh deploys apply immediately
   event.respondWith(
     fetch(req).catch(() => caches.match(req))
   );

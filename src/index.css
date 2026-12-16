@@ -2519,6 +2519,11 @@ tbody tr:last-child td {
   animation: skeletonShimmer 1.3s ease-in-out infinite;
 }
 
+.img-smooth-fade {
+  background-color: var(--primary-bg, #f3f4f6);
+  transition: opacity 0.18s ease-out;
+}
+
 @keyframes pulse {
 
   0%,

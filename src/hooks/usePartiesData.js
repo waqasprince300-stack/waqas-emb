@@ -73,15 +73,27 @@ export function usePartiesData({ trackWrite } = {}) {
 
   const getPartyName = useCallback((id) => getPartyById(id)?.name || '', [getPartyById]);
 
-  return {
-    parties,
-    setParties,
-    addParty,
-    updateParty,
-    deleteParty,
-    getPartyById,
-    getPartyName,
-    reconcileServerParties,
-    resetRecentPartyWrites,
-  };
+  return useMemo(
+    () => ({
+      parties,
+      setParties,
+      addParty,
+      updateParty,
+      deleteParty,
+      getPartyById,
+      getPartyName,
+      reconcileServerParties,
+      resetRecentPartyWrites,
+    }),
+    [
+      parties,
+      addParty,
+      updateParty,
+      deleteParty,
+      getPartyById,
+      getPartyName,
+      reconcileServerParties,
+      resetRecentPartyWrites,
+    ]
+  );
 }

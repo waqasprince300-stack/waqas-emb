@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
 import Swal from 'sweetalert2';
 import { useLocation } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
@@ -64,12 +64,17 @@ import LotTableDesktop from '../components/ghausia/LotTableDesktop';
 import LotMobileViews from '../components/ghausia/LotMobileViews';
 import PaymentModal from '../components/ghausia/PaymentModal';
 import CompleteBillModal from '../components/ghausia/CompleteBillModal';
-import OwnerBillModal from '../components/ledger/OwnerBillModal';
-import OwnerBillsListModal from '../components/ledger/OwnerBillsListModal';
 import WorkspaceChooserModal from '../components/ledger/WorkspaceChooserModal';
+
+const OwnerBillModal = lazy(() =>
+  import(/* webpackChunkName: "owner-bill-modal" */ '../components/ledger/OwnerBillModal')
+);
+const OwnerBillsListModal = lazy(() =>
+  import(/* webpackChunkName: "owner-bills-list-modal" */ '../components/ledger/OwnerBillsListModal')
+);
 import { LotStatusChips } from '../components/lots/LotVisuals';
 import { pairLinkedLots, adminStatusShortLabel } from '../utils/lotStatusVisuals';
-import { ownerSettledAmountForLot } from '../utils/lotKeyHelpers';
+import { createOwnerSettledAmountLookup } from '../utils/lotKeyHelpers';
 import { isAutoOwnerLotSettlement, isOwnerPartyMatch } from '../utils/paymentDisplay';
 import {
   computeWorkspaceOwnerReceivable,
@@ -77,9 +82,20 @@ import {
   parseTallyBaqayaAmount,
 } from '../utils/ownerReceivable';
 import useDebounce from '../hooks/useDebounce';
+import useIsMobile from '../hooks/useIsMobile';
 import apiService from '../services/api';
 
+const modalLoadingFallback = (
+  <div
+    className="modal-overlay"
+    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200 }}
+  >
+    <LoaderDashboard height={28} width={28} />
+  </div>
+);
+
 export default function GhausiaCollection() {
+  const isMobile = useIsMobile();
   const location = useLocation();
   const {
     ghausiaLots,
@@ -743,6 +759,7 @@ export default function GhausiaCollection() {
   const [showOwnerBillModal, setShowOwnerBillModal] = useState(false);
   const [showBillsHistoryModal, setShowBillsHistoryModal] = useState(false);
   const [selectedBillToView, setSelectedBillToView] = useState(null);
+  const [focusPostBillOnOpen, setFocusPostBillOnOpen] = useState(false);
   const [returnToBillsHistory, setReturnToBillsHistory] = useState(false);
   const [billableWorkspaceFilter, setBillableWorkspaceFilter] = useState('all');
   const [billTargetOwnerId, setBillTargetOwnerId] = useState('');
@@ -865,8 +882,8 @@ export default function GhausiaCollection() {
     [effectiveCollectionLots, activeBillOwnerId, viewAllWorkspaces]
   );
 
-  const getOwnerSettledAmount = useCallback(
-    (lot) => ownerSettledAmountForLot(lot, payments, primaryOwnerId),
+  const getOwnerSettledAmount = useMemo(
+    () => createOwnerSettledAmountLookup(payments, primaryOwnerId),
     [payments, primaryOwnerId]
   );
 
@@ -1093,6 +1110,7 @@ export default function GhausiaCollection() {
 
   const billableWorkspaceSummaries = useMemo(() => {
     const paymentsPoolForAll = viewAllWorkspaces ? effectivePayments : reportingPayments;
+    const settledLookup = createOwnerSettledAmountLookup(paymentsPoolForAll, primaryOwnerId);
     return (businessOwners || []).map((o) => {
       const oid = String(o.id || o._id || '').trim();
       const isPrimary = oid === primaryOwnerId;
@@ -1101,7 +1119,7 @@ export default function GhausiaCollection() {
       );
       const wsTotal = wsLots.reduce((s, l) => {
         const expected = getBusinessBillAmount(l);
-        const settled = ownerSettledAmountForLot(l, paymentsPoolForAll, primaryOwnerId);
+        const settled = settledLookup(l);
         return s + Math.max(0, expected - settled);
       }, 0);
 
@@ -1300,6 +1318,7 @@ export default function GhausiaCollection() {
 
   const handleOpenSmartBillModal = useCallback(() => {
     setReturnToBillsHistory(false);
+    setFocusPostBillOnOpen(false);
     setSelectedBillToView(null);
     if (!viewAllWorkspaces || (businessOwners || []).length <= 1) {
       setBillTargetOwnerId(activeBusinessOwnerId || primaryOwnerId || '');
@@ -2342,80 +2361,81 @@ export default function GhausiaCollection() {
         />
       )}
 
-      {/* Desktop Table */}
-      <LotTableDesktop
-        filtered={filtered}
-        paginatedLots={paginatedLots}
-        search={search}
-        searchField={searchField}
-        componentFilter={componentFilter}
-        partyFilter={partyFilter}
-        statusFilter={statusFilter}
-        dateRange={dateRange}
-        highlightedBillableLotId={highlightedBillableLotId}
-        highlightedLot={highlightedLot}
-        totalUnfilteredLots={lotTableTab === 'completed' ? completedLotsCount : othersTabCount}
-        matchesWithoutHighlight={matchesWithoutHighlight}
-        otherTabMatchCount={otherTabMatchCount}
-        onClearSearch={handleClearSearch}
-        onClearHighlightedLot={handleClearHighlightedLot}
-        onClearComponentFilter={handleClearComponentFilter}
-        onClearPartyFilter={handleClearPartyFilter}
-        onClearStatusFilter={handleClearStatusFilter}
-        onClearDateRange={handleClearDateRange}
-        onResetAllFilters={handleResetAllFilters}
-        onSwitchTab={(targetTab) => { setLotTableTab(targetTab); setStuckLotIdsFilter([]); }}
-        lotTableTab={lotTableTab}
-        parties={parties}
-        businessOwners={businessOwners}
-        completionPersistingLotId={completionPersistingLotId}
-        inlineSummaryBusy={inlineSummaryBusy}
-        setLotStatus={setLotStatus}
-        handlePartyChange={handlePartyChange}
-        openEdit={openEdit}
-        openLinkedLot={openLinkedLot}
-        setDeleteTarget={setDeleteTarget}
-        renderOwnerBillableAmount={renderOwnerBillableAmount}
-        partyEdits={partyEdits}
-      />
-
-      {/* Mobile Views */}
-      <LotMobileViews
-        filtered={filtered}
-        paginatedLots={paginatedLots}
-        viewMode={viewMode}
-        search={search}
-        searchField={searchField}
-        componentFilter={componentFilter}
-        partyFilter={partyFilter}
-        statusFilter={statusFilter}
-        dateRange={dateRange}
-        highlightedBillableLotId={highlightedBillableLotId}
-        highlightedLot={highlightedLot}
-        totalUnfilteredLots={lotTableTab === 'completed' ? completedLotsCount : othersTabCount}
-        matchesWithoutHighlight={matchesWithoutHighlight}
-        otherTabMatchCount={otherTabMatchCount}
-        onClearSearch={handleClearSearch}
-        onClearHighlightedLot={handleClearHighlightedLot}
-        onClearComponentFilter={handleClearComponentFilter}
-        onClearPartyFilter={handleClearPartyFilter}
-        onClearStatusFilter={handleClearStatusFilter}
-        onClearDateRange={handleClearDateRange}
-        onResetAllFilters={handleResetAllFilters}
-        onSwitchTab={(targetTab) => { setLotTableTab(targetTab); setStuckLotIdsFilter([]); }}
-        lotTableTab={lotTableTab}
-        parties={parties}
-        businessOwners={businessOwners}
-        completionPersistingLotId={completionPersistingLotId}
-        inlineSummaryBusy={inlineSummaryBusy}
-        setLotStatus={setLotStatus}
-        handlePartyChange={handlePartyChange}
-        openEdit={openEdit}
-        openLinkedLot={openLinkedLot}
-        setDeleteTarget={setDeleteTarget}
-        renderOwnerBillableAmount={renderOwnerBillableAmount}
-        partyEdits={partyEdits}
-      />
+      {/* Active Viewport View (Desktop Table OR Mobile Cards/Tiles — never double-mounted) */}
+      {!isMobile ? (
+        <LotTableDesktop
+          filtered={filtered}
+          paginatedLots={paginatedLots}
+          search={search}
+          searchField={searchField}
+          componentFilter={componentFilter}
+          partyFilter={partyFilter}
+          statusFilter={statusFilter}
+          dateRange={dateRange}
+          highlightedBillableLotId={highlightedBillableLotId}
+          highlightedLot={highlightedLot}
+          totalUnfilteredLots={lotTableTab === 'completed' ? completedLotsCount : othersTabCount}
+          matchesWithoutHighlight={matchesWithoutHighlight}
+          otherTabMatchCount={otherTabMatchCount}
+          onClearSearch={handleClearSearch}
+          onClearHighlightedLot={handleClearHighlightedLot}
+          onClearComponentFilter={handleClearComponentFilter}
+          onClearPartyFilter={handleClearPartyFilter}
+          onClearStatusFilter={handleClearStatusFilter}
+          onClearDateRange={handleClearDateRange}
+          onResetAllFilters={handleResetAllFilters}
+          onSwitchTab={(targetTab) => { setLotTableTab(targetTab); setStuckLotIdsFilter([]); }}
+          lotTableTab={lotTableTab}
+          parties={parties}
+          businessOwners={businessOwners}
+          completionPersistingLotId={completionPersistingLotId}
+          inlineSummaryBusy={inlineSummaryBusy}
+          setLotStatus={setLotStatus}
+          handlePartyChange={handlePartyChange}
+          openEdit={openEdit}
+          openLinkedLot={openLinkedLot}
+          setDeleteTarget={setDeleteTarget}
+          renderOwnerBillableAmount={renderOwnerBillableAmount}
+          partyEdits={partyEdits}
+        />
+      ) : (
+        <LotMobileViews
+          filtered={filtered}
+          paginatedLots={paginatedLots}
+          viewMode={viewMode}
+          search={search}
+          searchField={searchField}
+          componentFilter={componentFilter}
+          partyFilter={partyFilter}
+          statusFilter={statusFilter}
+          dateRange={dateRange}
+          highlightedBillableLotId={highlightedBillableLotId}
+          highlightedLot={highlightedLot}
+          totalUnfilteredLots={lotTableTab === 'completed' ? completedLotsCount : othersTabCount}
+          matchesWithoutHighlight={matchesWithoutHighlight}
+          otherTabMatchCount={otherTabMatchCount}
+          onClearSearch={handleClearSearch}
+          onClearHighlightedLot={handleClearHighlightedLot}
+          onClearComponentFilter={handleClearComponentFilter}
+          onClearPartyFilter={handleClearPartyFilter}
+          onClearStatusFilter={handleClearStatusFilter}
+          onClearDateRange={handleClearDateRange}
+          onResetAllFilters={handleResetAllFilters}
+          onSwitchTab={(targetTab) => { setLotTableTab(targetTab); setStuckLotIdsFilter([]); }}
+          lotTableTab={lotTableTab}
+          parties={parties}
+          businessOwners={businessOwners}
+          completionPersistingLotId={completionPersistingLotId}
+          inlineSummaryBusy={inlineSummaryBusy}
+          setLotStatus={setLotStatus}
+          handlePartyChange={handlePartyChange}
+          openEdit={openEdit}
+          openLinkedLot={openLinkedLot}
+          setDeleteTarget={setDeleteTarget}
+          renderOwnerBillableAmount={renderOwnerBillableAmount}
+          partyEdits={partyEdits}
+        />
+      )}
 
       {/* Pagination */}
       <PaginationFooter
@@ -2560,13 +2580,15 @@ export default function GhausiaCollection() {
 
       {/* Owner Bill / Parchi Modal */}
       {showOwnerBillModal && (
-        <OwnerBillModal
-          key={`owner-bill-${modalOwnerId}-${selectedBillToView?.id || selectedBillToView?._id || 'new'}`}
+        <Suspense fallback={modalLoadingFallback}>
+          <OwnerBillModal
+          key={`owner-bill-${modalOwnerId}-${selectedBillToView?.id || selectedBillToView?._id || 'new'}-${focusPostBillOnOpen ? 'settle' : 'view'}`}
           ownerId={modalOwnerId}
           ownerName={modalOwnerName}
           candidateLots={modalCandidateLots}
           candidatePayments={ownerPaymentsForBill}
           existingBill={selectedBillToView}
+          initialFocusPostBill={focusPostBillOnOpen}
           initialPreviousBalance={modalInitialPreviousBalance}
           initialFirstBillAnchorMs={modalFirstBillAnchorMs}
           workspaceOptions={viewAllWorkspaces ? workspaceOptionsList : []}
@@ -2578,6 +2600,7 @@ export default function GhausiaCollection() {
           onRefreshPayments={() => void refreshData()}
           onClose={() => {
             setShowOwnerBillModal(false);
+            setFocusPostBillOnOpen(false);
             setSelectedBillToView(null);
             if (returnToBillsHistory) {
               setReturnToBillsHistory(false);
@@ -2626,12 +2649,14 @@ export default function GhausiaCollection() {
             refreshData({ force: true });
             fetchOwnerBills(savedBizId);
           }}
-        />
+          />
+        </Suspense>
       )}
 
       {/* Owner Past Bills History Modal */}
       {showBillsHistoryModal && (
-        <OwnerBillsListModal
+        <Suspense fallback={modalLoadingFallback}>
+          <OwnerBillsListModal
           ownerId={modalOwnerId}
           ownerName={modalOwnerName}
           workspaceOptions={viewAllWorkspaces ? workspaceOptionsList : []}
@@ -2641,16 +2666,18 @@ export default function GhausiaCollection() {
               : null
           }
           onClose={() => setShowBillsHistoryModal(false)}
-          onSelectBill={(b) => {
+          onSelectBill={(b, opts) => {
             const billOwner = String(b?.businessOwnerId?._id ?? b?.businessOwnerId ?? modalOwnerId);
             if (billOwner) setBillTargetOwnerId(billOwner);
             setReturnToBillsHistory(true);
+            setFocusPostBillOnOpen(Boolean(opts?.focusPostBill));
             setSelectedBillToView(b);
             setShowOwnerBillModal(true);
           }}
           onCreateNew={() => {
             setShowBillsHistoryModal(false);
             setReturnToBillsHistory(true);
+            setFocusPostBillOnOpen(false);
             setSelectedBillToView(null);
             setShowOwnerBillModal(true);
           }}
@@ -2671,7 +2698,8 @@ export default function GhausiaCollection() {
             refreshData({ force: true });
             fetchOwnerBills(ownerForRevert);
           }}
-        />
+          />
+        </Suspense>
       )}
     </div>
   );

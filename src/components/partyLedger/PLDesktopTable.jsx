@@ -19,7 +19,7 @@ import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
  * PLDesktopTable — Renders the desktop lot table for Party Ledger.
  * Pure render component — all data and callbacks come from props.
  */
-export default function PLDesktopTable({
+function PLDesktopTable({
   filtered,
   paginatedLots,
   ledgerTableColSpan,
@@ -586,3 +586,5 @@ export default function PLDesktopTable({
     </div>
   );
 }
+
+export default React.memo(PLDesktopTable);

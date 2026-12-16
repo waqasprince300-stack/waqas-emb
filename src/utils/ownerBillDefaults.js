@@ -84,21 +84,42 @@ export function computeOwnerBillNextDefaults(wsBills = [], wsPayments = []) {
 
   if (finalized.length > 0) {
     const latest = finalized[0];
+    const latestPostSettled = Number(latest.totalPostBillSettled || 0);
+    const latestIssued =
+      latest.issuedNetPayable != null
+        ? Number(latest.issuedNetPayable)
+        : Number(latest.grandTotalBaqaya || 0) + latestPostSettled;
     nextDefaults.lastSabqaBaqaya = Number(latest.grandTotalBaqaya || 0);
     nextDefaults.lastBillDate = latest.date || null;
     nextDefaults.lastBillId = String(latest.id || latest._id || '') || null;
+    nextDefaults.lastBillMeta = {
+      bookNo: Number(latest.bookNo || 1),
+      billNo: Number(latest.billNo || 1),
+      date: latest.date || null,
+      issuedNetPayable: latestIssued,
+      totalPostBillCash: Number(latest.totalPostBillCash || 0),
+      totalPostBillClaims: Number(latest.totalPostBillClaims || 0),
+      totalPostBillSettled: latestPostSettled,
+      grandTotalBaqaya: Number(latest.grandTotalBaqaya || 0),
+    };
     const anchorTimes = finalized
       .map((b) => new Date(b.createdAt || b.date || 0).getTime())
       .filter((t) => Number.isFinite(t) && t > 0);
     nextDefaults.firstBillCreatedAt = anchorTimes.length
       ? new Date(Math.min(...anchorTimes)).toISOString()
       : null;
+  } else {
+    nextDefaults.lastBillMeta = null;
   }
 
   const billedPaymentIds = new Set();
   for (const b of finalized) {
     for (const pr of b.paymentsReceived || []) {
       const pid = String(pr?.paymentId || pr?.id || pr?._id || '').trim();
+      if (pid) billedPaymentIds.add(pid);
+    }
+    for (const ps of b.postBillSettlements || []) {
+      const pid = String(ps?.paymentId || '').trim();
       if (pid) billedPaymentIds.add(pid);
     }
   }

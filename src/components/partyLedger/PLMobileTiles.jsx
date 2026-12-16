@@ -17,7 +17,7 @@ import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
  * PLMobileTiles — Renders the tile-view for mobile Party Ledger.
  * Pure render component — all data and callbacks come from props.
  */
-export default function PLMobileTiles({
+function PLMobileTiles({
   filtered,
   paginatedLots,
   ledgerPartyEdits,
@@ -265,3 +265,5 @@ export default function PLMobileTiles({
     </div>
   );
 }
+
+export default React.memo(PLMobileTiles);

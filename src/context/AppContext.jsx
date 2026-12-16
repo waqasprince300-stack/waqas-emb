@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiService } from '../services/api';
-import { connectRealtime, disconnectRealtime, onDataChanged } from '../services/realtime';
+import { disconnectRealtime, onDataChanged, onRealtimeConnect } from '../services/realtime';
 import { useAuth } from './AuthContext';
 import {
   normalizeDateString,
@@ -34,6 +34,7 @@ import { usePaymentsData, INITIAL_PAYMENTS } from '../hooks/usePaymentsData';
 
 const AppContext = createContext(null);
 const AppStatusContext = createContext(null);
+const BackgroundRefreshContext = createContext(false);
 
 const INITIAL_GHAUSIA = [];
 const BUSINESS_OWNER_KEY = 'waqas_emb_business_owner_id';
@@ -143,6 +144,7 @@ export function AppProvider({ children }) {
     addPayment,
     updatePayment,
     deletePayment,
+    applyPaymentPatchedLocally,
     reconcileServerPayments,
     resetRecentPaymentWrites,
   } = usePaymentsData({ trackWrite, userRole: user?.role, activeBusinessOwnerId });
@@ -157,6 +159,8 @@ export function AppProvider({ children }) {
 
   const adminReportingLotsRef = useRef(adminReportingLots);
   adminReportingLotsRef.current = adminReportingLots;
+  const partyCrossLotsRef = useRef(partyCrossLots);
+  partyCrossLotsRef.current = partyCrossLots;
   const businessOwnersRef = useRef(businessOwners);
   businessOwnersRef.current = businessOwners;
 
@@ -766,13 +770,10 @@ export function AppProvider({ children }) {
     if (!isAuthenticated) return undefined;
     if (user?.role !== 'admin' && user?.role !== 'party') return undefined;
 
-    const realtimeSock = connectRealtime();
     const onSockConnect = () => {
       void refreshNotifications();
     };
-    if (realtimeSock) {
-      realtimeSock.on('connect', onSockConnect);
-    }
+    const unsubscribeConnect = onRealtimeConnect(onSockConnect);
     let timer = null;
     const pendingLotIds = new Set();
     const handleChange = (payload) => {
@@ -910,13 +911,7 @@ export function AppProvider({ children }) {
     const unsubscribe = onDataChanged(handleChange);
     return () => {
       unsubscribe();
-      if (realtimeSock) {
-        try {
-          realtimeSock.off('connect', onSockConnect);
-        } catch (_err) {
-          /* ignore */
-        }
-      }
+      unsubscribeConnect();
       if (timer) clearTimeout(timer);
     };
   }, [
@@ -954,11 +949,11 @@ export function AppProvider({ children }) {
       invalidateBootstrapCache();
 
       const removedLotIds = new Set();
-      for (const l of adminReportingLots) {
+      for (const l of adminReportingLotsRef.current) {
         if (String(l.businessOwnerId ?? '') === idStr) removedLotIds.add(String(l.id));
       }
 
-      const remaining = businessOwners.filter((o) => String(o.id || o._id) !== idStr);
+      const remaining = businessOwnersRef.current.filter((o) => String(o.id || o._id) !== idStr);
 
       setBusinessOwners(remaining);
       setAdminReportingLots((arr) => arr.filter((l) => String(l.businessOwnerId ?? '') !== idStr));
@@ -976,7 +971,7 @@ export function AppProvider({ children }) {
         return next;
       });
 
-      if (String(activeBusinessOwnerId ?? '') === idStr) {
+      if (String(activeBusinessOwnerIdRef.current ?? '') === idStr) {
         if (remaining.length === 0) {
           try {
             localStorage.removeItem(BUSINESS_OWNER_KEY);
@@ -996,9 +991,6 @@ export function AppProvider({ children }) {
       }
     },
     [
-      activeBusinessOwnerId,
-      adminReportingLots,
-      businessOwners,
       invalidateBootstrapCache,
       selectBusinessOwner,
       setActiveBusinessOwnerId,
@@ -1079,8 +1071,8 @@ export function AppProvider({ children }) {
       ) {
         const idStr = String(id);
         const prevLot =
-          adminReportingLots.find((x) => String(x.id) === idStr) ||
-          partyCrossLots.find((x) => String(x.id) === idStr);
+          adminReportingLotsRef.current.find((x) => String(x.id) === idStr) ||
+          partyCrossLotsRef.current.find((x) => String(x.id) === idStr);
         const isReassigned =
           Boolean(patch) &&
           Object.prototype.hasOwnProperty.call(patch, 'partyId') &&
@@ -1135,7 +1127,7 @@ export function AppProvider({ children }) {
       }
       return isArr ? updatedLots : updatedLots[0];
     },
-    [trackWrite, user?.role, adminReportingLots, partyCrossLots]
+    [trackWrite, user?.role]
   );
 
   const deleteLot = useCallback(
@@ -1575,7 +1567,6 @@ export function AppProvider({ children }) {
 
   const statusContextValue = useMemo(
     () => ({
-      backgroundRefreshing,
       notifications,
       notificationUnreadCount,
       refreshNotifications,
@@ -1589,7 +1580,6 @@ export function AppProvider({ children }) {
       partyMotivation,
     }),
     [
-      backgroundRefreshing,
       notifications,
       notificationUnreadCount,
       refreshNotifications,
@@ -1629,6 +1619,7 @@ export function AppProvider({ children }) {
       addPayment,
       updatePayment,
       deletePayment,
+      applyPaymentPatchedLocally,
       reportingLots,
       reportingPayments,
       reportingPartyEdits,
@@ -1684,6 +1675,7 @@ export function AppProvider({ children }) {
       addPayment,
       updatePayment,
       deletePayment,
+      applyPaymentPatchedLocally,
       reportingLots,
       reportingPayments,
       reportingPartyEdits,
@@ -1718,11 +1710,14 @@ export function AppProvider({ children }) {
   );
 
   return (
-    <AppStatusContext.Provider value={statusContextValue}>
-      <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>
-    </AppStatusContext.Provider>
+    <BackgroundRefreshContext.Provider value={backgroundRefreshing}>
+      <AppStatusContext.Provider value={statusContextValue}>
+        <AppContext.Provider value={contextValue}>{children}</AppContext.Provider>
+      </AppStatusContext.Provider>
+    </BackgroundRefreshContext.Provider>
   );
 }
 
 export const useApp = () => useContext(AppContext);
 export const useAppStatus = () => useContext(AppStatusContext);
+export const useBackgroundRefreshing = () => useContext(BackgroundRefreshContext);

@@ -17,7 +17,7 @@ import { LotKindBadge, LotAlertTags } from '../lots/LotVisuals';
  * PLMobileCards — Renders the card-list view for mobile Party Ledger.
  * Pure render component — all data and callbacks come from props.
  */
-export default function PLMobileCards({
+function PLMobileCards({
   filtered,
   paginatedLots,
   ledgerPartyEdits,
@@ -261,3 +261,5 @@ export default function PLMobileCards({
     </div>
   );
 }
+
+export default React.memo(PLMobileCards);

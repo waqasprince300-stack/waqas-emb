@@ -23,7 +23,7 @@ import {
   isOwnerBillSettlement,
   isOwnerPartyMatch,
 } from '../utils/paymentDisplay';
-import { ownerSettledAmountForLot } from '../utils/lotKeyHelpers';
+import { createOwnerSettledAmountLookup } from '../utils/lotKeyHelpers';
 import { partyFacingLotStatusLabel, lotStatusBadgeKey } from '../utils/partyFacingLabels';
 import { getAdminLedgerOrBusinessBill, getBusinessBillAmount } from '../utils/partyBillPrivacy';
 import { normalizeFabric } from '../utils/ghausiaHelpers';
@@ -429,6 +429,7 @@ export default function Dashboard() {
 
   // Optimized single-pass calculation for lots statuses and values
   const lotStats = useMemo(() => {
+    const settledLookup = createOwnerSettledAmountLookup(paymentsPool, firstOwnerId);
     return scopedLots.reduce((acc, l) => {
       const effSt = effectiveLotStatus(l);
       acc.byStatus[effSt] = (acc.byStatus[effSt] || 0) + 1;
@@ -436,7 +437,7 @@ export default function Dashboard() {
       acc.totalLotValue += bill;
       if (String(l.status || '').toLowerCase() === 'received back' && !l.ownerBillId && !l.billedInBillNo) {
         const lotOwnerId = normalizedBusinessOwnerId(l) || firstOwnerId;
-        const settled = ownerSettledAmountForLot(l, paymentsPool, lotOwnerId);
+        const settled = settledLookup(l, lotOwnerId);
         const unpaidRemaining = Math.max(0, bill - settled);
         acc.billable.push({ ...l, _unpaidBalance: unpaidRemaining });
         acc.billableTotal += unpaidRemaining;
@@ -455,21 +456,51 @@ export default function Dashboard() {
   }, [scopedLots, paymentsPool, firstOwnerId, effectiveLotStatus]);
 
 
-  const partyStats = useMemo(() => parties
-    .map((p) => {
-      const lots = scopedLots.filter((l) => lotBelongsToPartyUser(l, p.id, p.name));
-      return {
+  const partyStats = useMemo(() => {
+    const statsByPartyKey = new Map();
+    const bump = (key, l) => {
+      let entry = statsByPartyKey.get(key);
+      if (!entry) {
+        entry = { total: 0, value: 0, completed: 0, pending: 0 };
+        statsByPartyKey.set(key, entry);
+      }
+      entry.total += 1;
+      entry.value += Number(getBusinessBillAmount(l)) || 0;
+      const st = String(l.status || '').toLowerCase().trim();
+      if (st === 'completed' || st === 'received back') entry.completed += 1;
+      else if (st === 'pending') entry.pending += 1;
+    };
+
+    for (const l of scopedLots) {
+      const pid = String(l.partyId || '').trim();
+      if (pid) {
+        bump(`id:${pid}`, l);
+      } else {
+        const pname = String(l.partyName || '').trim().toLowerCase();
+        if (pname) bump(`name:${pname}`, l);
+      }
+    }
+
+    const out = [];
+    for (const p of parties) {
+      const pid = String(p.id || '').trim();
+      const pname = String(p.name || '').trim().toLowerCase();
+      const byId = pid ? statsByPartyKey.get(`id:${pid}`) : null;
+      const byName = pname ? statsByPartyKey.get(`name:${pname}`) : null;
+      if (!byId && !byName) continue;
+      const total = (byId?.total || 0) + (byName?.total || 0);
+      if (total <= 0) continue;
+      out.push({
         id: p.id,
         name: p.name,
-        total: lots.length,
-        value: lots.reduce((s, l) => s + (Number(getBusinessBillAmount(l)) || 0), 0),
-        completed: lots.filter((l) =>
-          ['completed', 'received back'].includes(String(l.status || '').toLowerCase().trim())
-        ).length,
-        pending: lots.filter((l) => String(l.status || '').toLowerCase().trim() === 'pending').length,
-      };
-    })
-    .filter((p) => p.total > 0), [parties, scopedLots]);
+        total,
+        value: (byId?.value || 0) + (byName?.value || 0),
+        completed: (byId?.completed || 0) + (byName?.completed || 0),
+        pending: (byId?.pending || 0) + (byName?.pending || 0),
+      });
+    }
+    return out;
+  }, [parties, scopedLots]);
 
   const topParties = useMemo(() => [...partyStats].sort((a, b) => b.value - a.value).slice(0, 3), [partyStats]);
 
