@@ -26,7 +26,7 @@ import {
 import { createOwnerSettledAmountLookup } from '../utils/lotKeyHelpers';
 import { partyFacingLotStatusLabel, lotStatusBadgeKey } from '../utils/partyFacingLabels';
 import { getAdminLedgerOrBusinessBill, getBusinessBillAmount } from '../utils/partyBillPrivacy';
-import { normalizeFabric } from '../utils/ghausiaHelpers';
+import { normalizeFabric, checkIsCombinedDupatta } from '../utils/ghausiaHelpers';
 import { apiService } from '../services/api';
 import { formatLakhCrore } from '../utils/numberToWords';
 import { LotKindBadge, LotAlertTags } from '../components/lots/LotVisuals';
@@ -412,7 +412,7 @@ export default function Dashboard() {
     });
 
     return Object.values(monthsMap).sort((a, b) => a.sortKey - b.sortKey);
-  }, [scopedLots, isParty, reportingPartyEdits]);
+  }, [scopedLots, isParty]);
 
   // Month-over-month calculation for the "Completed Revenue" card
   const momGrowth = useMemo(() => {
@@ -435,7 +435,12 @@ export default function Dashboard() {
       acc.byStatus[effSt] = (acc.byStatus[effSt] || 0) + 1;
       const bill = (Number(getBusinessBillAmount(l)) || 0);
       acc.totalLotValue += bill;
-      if (String(l.status || '').toLowerCase() === 'received back' && !l.ownerBillId && !l.billedInBillNo) {
+      if (
+        String(l.status || '').toLowerCase() === 'received back' &&
+        !l.ownerBillId &&
+        !l.billedInBillNo &&
+        !checkIsCombinedDupatta(l)
+      ) {
         const lotOwnerId = normalizedBusinessOwnerId(l) || firstOwnerId;
         const settled = settledLookup(l, lotOwnerId);
         const unpaidRemaining = Math.max(0, bill - settled);
@@ -540,7 +545,7 @@ export default function Dashboard() {
       { name: 'Others', count: 0, revenue: 0, lots: [], subFabrics: [] }
     );
     return [...top, others];
-  }, [scopedLots, reportingPartyEdits]);
+  }, [scopedLots]);
 
   // TAT Calculation
   const avgTatDisplay = useMemo(() => {

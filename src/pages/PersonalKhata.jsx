@@ -30,6 +30,7 @@ import {
   runningBalances,
   buildContactShareSnapshot,
 } from '../utils/personalKhataStorage';
+import { mergeKhataStates } from '../utils/personalKhataMerge';
 import {
   approxBytesFromDataUrl,
   compressImageDataUrl,
@@ -149,11 +150,98 @@ export default function PersonalKhata({ standalone = false } = {}) {
   const [syncStatus, setSyncStatus] = useState('saved'); // 'saved' | 'saving' | 'error'
   const isSavingRef = useRef(false);
   const lastLocalEditAtRef = useRef(0);
+  const lastServerUpdatedAtRef = useRef('');
+  const lastSyncedStateRef = useRef(null);
   const stateRef = useRef({ businesses: [], activeBusinessId: '', contacts: [], entries: [] });
   const [khataHydrated, setKhataHydrated] = useState(false);
   const khataHydrateGenRef = useRef(0);
   const khataScopeRef = useRef(khataStorageScope);
   khataScopeRef.current = khataStorageScope;
+
+  const getStoredServerUpdatedAt = useCallback((scope) => {
+    if (!scope) return '';
+    if (lastServerUpdatedAtRef.current) return lastServerUpdatedAtRef.current;
+    try {
+      const stored = localStorage.getItem(`pk_last_server_updated_at_${scope}`) || '';
+      if (stored) lastServerUpdatedAtRef.current = stored;
+      return stored;
+    } catch {
+      return '';
+    }
+  }, []);
+
+  const recordServerSnapshot = useCallback((scope, serverResp, normalizedState) => {
+    const updatedAt = serverResp?.updatedAt ? String(serverResp.updatedAt) : '';
+    if (updatedAt) {
+      lastServerUpdatedAtRef.current = updatedAt;
+      if (scope) {
+        try {
+          localStorage.setItem(`pk_last_server_updated_at_${scope}`, updatedAt);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    if (normalizedState) {
+      lastSyncedStateRef.current = normalizedState;
+    }
+  }, []);
+
+  const saveKhataToCloudWithMerge = useCallback(
+    async (stateToSave, scope) => {
+      const compressed = await compressState(stateToSave);
+      const expectedUpdatedAt = getStoredServerUpdatedAt(scope);
+      const requestPayload = expectedUpdatedAt
+        ? { ...compressed, expectedUpdatedAt }
+        : compressed;
+      try {
+        const resp = await apiService.savePersonalKhata(requestPayload);
+        recordServerSnapshot(scope, resp, compressed);
+        return { finalState: compressed, merged: false };
+      } catch (err) {
+        const serverState = err?.body?.serverState;
+        if (err?.status === 409 && err?.body?.code === 'KHATA_CONFLICT' && serverState) {
+          const remoteNormalized = normalizeKhataState(serverState);
+          const mergedRaw = mergeKhataStates(
+            lastSyncedStateRef.current,
+            compressed,
+            remoteNormalized
+          );
+          const mergedCompressed = await compressState(mergedRaw);
+          const retryPayload = serverState.updatedAt
+            ? { ...mergedCompressed, expectedUpdatedAt: serverState.updatedAt }
+            : mergedCompressed;
+          const retryResp = await apiService.savePersonalKhata(retryPayload);
+          recordServerSnapshot(scope, retryResp, mergedCompressed);
+          try {
+            saveKhataState(mergedCompressed, scope);
+          } catch {
+            /* ignore */
+          }
+          stateRef.current = mergedCompressed;
+          setBusinesses(mergedCompressed.businesses);
+          setActiveBusinessId((prev) =>
+            prev && mergedCompressed.businesses.some((b) => b.id === prev)
+              ? prev
+              : mergedCompressed.activeBusinessId
+          );
+          setContacts(mergedCompressed.contacts);
+          setEntries(mergedCompressed.entries);
+          Swal.fire({
+            toast: true,
+            position: 'top-end',
+            icon: 'info',
+            title: 'Synced changes from another device',
+            showConfirmButton: false,
+            timer: 2800,
+          });
+          return { finalState: mergedCompressed, merged: true };
+        }
+        throw err;
+      }
+    },
+    [getStoredServerUpdatedAt, recordServerSnapshot]
+  );
   const [bizModalOpen, setBizModalOpen] = useState(false);
   const [formBizName, setFormBizName] = useState('');
   const [search, setSearch] = useState('');
@@ -200,14 +288,14 @@ export default function PersonalKhata({ standalone = false } = {}) {
             // Immediate server sync for logged-in accounts
       if (khataStorageScope) {
         try {
-          const compressed = await compressState(nextState);
-          await apiService.savePersonalKhata(compressed);
+          const { finalState } = await saveKhataToCloudWithMerge(nextState, khataStorageScope);
           try {
             localStorage.removeItem(`pk_pending_sync_${khataStorageScope}`);
           } catch {
             /* ignore */
           }
           setSyncStatus('saved');
+          return finalState;
         } catch (err) {
           console.error('Personal Khata cloud save failed:', err);
           try {
@@ -233,7 +321,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
       }
       return nextState;
     },
-    [khataStorageScope]
+    [khataStorageScope, saveKhataToCloudWithMerge]
   );
 
   const [entryModal, setEntryModal] = useState(null);
@@ -360,6 +448,8 @@ export default function PersonalKhata({ standalone = false } = {}) {
             if (isKhataCacheTrimmed(khataStorageScope)) {
               // Restore cloud bill images onto matching entries before pushing pending local edits.
               const remote = await apiService.getPersonalKhata();
+              const remoteNormalized = normalizeKhataState(remote);
+              recordServerSnapshot(khataStorageScope, remote, remoteNormalized);
               const remoteEntries = Array.isArray(remote?.entries) ? remote.entries : [];
               const remoteImgById = new Map();
               for (const re of remoteEntries) {
@@ -381,11 +471,10 @@ export default function PersonalKhata({ standalone = false } = {}) {
                 }),
               };
             }
-            const compressed = await compressState(localCached);
-            await apiService.savePersonalKhata(compressed);
+            const { finalState } = await saveKhataToCloudWithMerge(localCached, khataStorageScope);
             localStorage.removeItem(`pk_pending_sync_${khataStorageScope}`);
             if (!cancelled) {
-              await applyState(compressed, true);
+              await applyState(finalState, true);
               setSyncStatus('saved');
             }
             return;
@@ -398,6 +487,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
         const remote = await apiService.getPersonalKhata();
         if (cancelled) return;
         let state = normalizeKhataState(remote);
+        recordServerSnapshot(khataStorageScope, remote, state);
         // Preserve anonymous device data if the server ledger for this account is empty
         const anonLocal = peekAnonymousKhataState();
         const hasAnonData = Boolean(
@@ -419,8 +509,8 @@ export default function PersonalKhata({ standalone = false } = {}) {
           if (cancelled) return;
           if (decision.isConfirmed) {
             state = normalizeKhataState(anonLocal);
-            const compressedMerged = await compressState(state);
-            await apiService.savePersonalKhata(compressedMerged);
+            const { finalState } = await saveKhataToCloudWithMerge(state, khataStorageScope);
+            state = finalState;
             shouldClearAnon = true;
           } else if (decision.isDenied) {
             shouldClearAnon = true;
@@ -448,7 +538,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
     return () => {
       cancelled = true;
     };
-  }, [khataStorageScope]);
+  }, [khataStorageScope, recordServerSnapshot, saveKhataToCloudWithMerge]);
 
   // Re-fetch from server when tab regains focus so another device’s changes appear.
   useEffect(() => {
@@ -464,8 +554,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
           if (hasPendingSync) {
             try {
               const localCached = stateRef.current;
-              const compressed = await compressState(localCached);
-              await apiService.savePersonalKhata(compressed);
+              await saveKhataToCloudWithMerge(localCached, khataStorageScope);
               localStorage.removeItem(`pk_pending_sync_${khataStorageScope}`);
               setSyncStatus('saved');
               return;
@@ -476,6 +565,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
           const remote = await apiService.getPersonalKhata();
           if (isSavingRef.current || Date.now() - lastLocalEditAtRef.current < 3000) return;
           const state = normalizeKhataState(remote);
+          recordServerSnapshot(khataStorageScope, remote, state);
           saveKhataState(state, khataStorageScope);
           stateRef.current = state;
           setBusinesses(state.businesses);
@@ -495,7 +585,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
     };
     document.addEventListener('visibilitychange', refreshFromServer);
     return () => document.removeEventListener('visibilitychange', refreshFromServer);
-  }, [khataStorageScope, khataHydrated, entryModal, contactModal, bizModalOpen]);
+  }, [khataStorageScope, khataHydrated, entryModal, contactModal, bizModalOpen, recordServerSnapshot, saveKhataToCloudWithMerge]);
 
   // Realtime Socket.io push channel — sync instantly when another device or tab saves
   useEffect(() => {
@@ -511,6 +601,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
             const remote = await apiService.getPersonalKhata();
             if (isSavingRef.current || Date.now() - lastLocalEditAtRef.current < 2000) return;
             const state = normalizeKhataState(remote);
+            recordServerSnapshot(khataStorageScope, remote, state);
             saveKhataState(state, khataStorageScope);
             stateRef.current = state;
             setBusinesses(state.businesses);
@@ -532,7 +623,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
     return () => {
       unsubscribe();
     };
-  }, [khataStorageScope, khataHydrated, entryModal, contactModal, bizModalOpen]);
+  }, [khataStorageScope, khataHydrated, entryModal, contactModal, bizModalOpen, recordServerSnapshot]);
 
   const scopedContacts = useMemo(() => {
     const bid = String(activeBusinessId || '').trim();

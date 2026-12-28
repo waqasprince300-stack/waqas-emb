@@ -466,20 +466,20 @@ export default function PartyLedger() {
   const otherLotsTabCount = useMemo(
     () =>
       assignedLots.reduce((n, l) => {
-        if (componentFilter === 'dupatta' && l.suitComponent !== 'dupatta') return n;
-        if (componentFilter === 'main' && l.suitComponent === 'dupatta') return n;
-        return n + (getDisplayStatus(l) !== 'Completed' ? 1 : 0);
+        if (!matchesLedgerBaseFilters(l)) return n;
+        const ds = getDisplayStatus(l);
+        if (ds === 'Completed') return n;
+        return n + (statusFilter === 'All' || ds === statusFilter ? 1 : 0);
       }, 0),
-    [assignedLots, ledgerPartyEdits, componentFilter]
+    [assignedLots, matchesLedgerBaseFilters, getDisplayStatus, statusFilter]
   );
   const completedLotsTabCount = useMemo(
     () =>
       assignedLots.reduce((n, l) => {
-        if (componentFilter === 'dupatta' && l.suitComponent !== 'dupatta') return n;
-        if (componentFilter === 'main' && l.suitComponent === 'dupatta') return n;
+        if (!matchesLedgerBaseFilters(l)) return n;
         return n + (getDisplayStatus(l) === 'Completed' ? 1 : 0);
       }, 0),
-    [assignedLots, ledgerPartyEdits, componentFilter]
+    [assignedLots, matchesLedgerBaseFilters, getDisplayStatus]
   );
   /**
    * Total pending bill-change requests across all ledger lots (ignores the active

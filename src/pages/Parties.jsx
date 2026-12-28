@@ -908,7 +908,11 @@ export default function Parties() {
               refreshData({ force: true });
               setActiveTab('active');
             } catch (err) {
-              window.alert(err.message || 'Failed to restore party');
+              Swal.fire({
+                icon: 'error',
+                title: 'Restore Failed',
+                text: err?.message || 'Failed to restore party.',
+              });
             }
           }}
           onPermanentDeleteParty={async (party) => {

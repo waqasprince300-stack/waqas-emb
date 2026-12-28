@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
+import Swal from 'sweetalert2';
 import { Modal, FormGroup } from '../UI';
 import LoaderDashboard from '../LoaderDashboard';
 import { latestDateFrom, formatDisplayDateTime, DateRangeSelect, isWithinDateRange, parseDateValue } from '../../utils/dateFilters';
@@ -55,7 +56,11 @@ function TallyModal({ ownerId, ownerName, currentBalance = 0, onClose, onAdded }
     if (!isCheckpointOnly) {
       snapAmt = Math.round(Number(baqayaInput));
       if (!Number.isFinite(snapAmt)) {
-        alert('Please enter a valid numeric Baqaya amount');
+        Swal.fire({
+          icon: 'warning',
+          title: 'Invalid Amount',
+          text: 'Please enter a valid numeric Baqaya amount.',
+        });
         return;
       }
     }
@@ -75,7 +80,11 @@ function TallyModal({ ownerId, ownerName, currentBalance = 0, onClose, onAdded }
       }, { businessOwnerId: ownerId });
       onAdded();
     } catch (err) {
-      alert('Error adding tally: ' + (err.response?.data?.error || err.message));
+      Swal.fire({
+        icon: 'error',
+        title: 'Error Adding Tally',
+        text: err?.response?.data?.error || err?.message || 'Failed to add tally.',
+      });
     } finally {
       setLoading(false);
     }

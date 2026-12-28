@@ -28,6 +28,9 @@ import { lotStatusTone, adminStatusShortLabel, pairLinkedLots } from '../../util
 const STANDARD_BILL_ROWS = 15;
 const STANDARD_BILL_LOTS_LIMIT = 15;
 
+let _ownerBillRowSeq = 0;
+const makeBillRowKey = (prefix) => `${prefix}_${Date.now()}_${++_ownerBillRowSeq}`;
+
 const localTodayISO = () => {
   const d = new Date();
   const y = d.getFullYear();
@@ -315,6 +318,7 @@ export default function OwnerBillModal({
   const [lots, setLots] = useState(() => {
     if (existingBill?.lots && existingBill.lots.length > 0) {
       return existingBill.lots.map((l) => ({
+        _rowKey: makeBillRowKey('lot'),
         lotId: String(l.lotId || l.id || l._id || ''),
         lotNo: String(l.lotNo || l.lotNumber || ''),
         designNo: String(l.designNo || ''),
@@ -351,6 +355,7 @@ export default function OwnerBillModal({
       const finalAmt = amt || (qty && rate ? Math.round(qty * rate) : 0);
 
       return {
+        _rowKey: makeBillRowKey('lot'),
         lotId: String(l.id || l._id || ''),
         lotNo: String(l.lotNo || l.lotNumber || ''),
         designNo: String(l.designNo || ''),
@@ -393,6 +398,7 @@ export default function OwnerBillModal({
   const [paymentsList, setPaymentsList] = useState(() => {
     if (existingBill?.paymentsReceived && existingBill.paymentsReceived.length > 0) {
       return existingBill.paymentsReceived.map((p) => ({
+        _rowKey: makeBillRowKey('pay'),
         paymentId: String(p.paymentId || p.id || p._id || ''),
         date: p.date ? String(p.date).slice(0, 10) : localTodayISO(),
         amount: Number(p.amount || 0),
@@ -406,6 +412,7 @@ export default function OwnerBillModal({
   const [postBillSettlements, setPostBillSettlements] = useState(() => {
     if (Array.isArray(existingBill?.postBillSettlements) && existingBill.postBillSettlements.length > 0) {
       return existingBill.postBillSettlements.map((s) => ({
+        _rowKey: makeBillRowKey('pbs'),
         paymentId: String(s.paymentId || ''),
         date: s.date ? String(s.date).slice(0, 10) : localTodayISO(),
         amount: Number(s.amount || 0),
@@ -743,6 +750,7 @@ export default function OwnerBillModal({
     setLots((arr) => [
       ...arr,
       {
+        _rowKey: makeBillRowKey('lot'),
         lotId: '',
         lotNo: '',
         designNo: '',
@@ -781,6 +789,7 @@ export default function OwnerBillModal({
       const finalAmt = amt || (qty && rate ? Math.round(qty * rate) : 0);
 
       return {
+        _rowKey: makeBillRowKey('lot'),
         lotId: idKey,
         lotNo: String(l.lotNo || l.lotNumber || ''),
         designNo: String(l.designNo || ''),
@@ -809,6 +818,7 @@ export default function OwnerBillModal({
     setPaymentsList((arr) => [
       ...arr,
       {
+        _rowKey: makeBillRowKey('pay'),
         paymentId: '',
         date: billDate,
         amount: 0,
@@ -837,6 +847,7 @@ export default function OwnerBillModal({
           return existingById.get(pid);
         }
         return {
+          _rowKey: makeBillRowKey('pay'),
           paymentId: pid,
           date: p.date ? String(p.date).slice(0, 10) : localTodayISO(),
           amount: Number(p.amount || 0),
@@ -862,6 +873,7 @@ export default function OwnerBillModal({
     setPostBillSettlements((arr) => [
       ...arr,
       {
+        _rowKey: makeBillRowKey('pbs'),
         paymentId: '',
         kind: kind === 'claim' ? 'claim' : 'cash',
         date: localTodayISO(),
@@ -890,6 +902,7 @@ export default function OwnerBillModal({
           return existingById.get(pid);
         }
         return {
+          _rowKey: makeBillRowKey('pbs'),
           paymentId: pid,
           kind: 'cash',
           date: p.date ? String(p.date).slice(0, 10) : localTodayISO(),
@@ -957,14 +970,17 @@ export default function OwnerBillModal({
         return;
       }
 
-      const lotsPayload = validLots.map((l) => ({
-        ...l,
-        lotId: String(l.lotId || l.id || l._id || ''),
-        isRework: Boolean(l.isRework),
-        quantity: Number(l.quantity || 0),
-        rate: Number(l.rate || 0),
-        amount: Number(l.amount || 0),
-      }));
+      const lotsPayload = validLots.map((l) => {
+        const { _rowKey: _ignoreRowKey, ...lotFields } = l;
+        return {
+          ...lotFields,
+          lotId: String(l.lotId || l.id || l._id || ''),
+          isRework: Boolean(l.isRework),
+          quantity: Number(l.quantity || 0),
+          rate: Number(l.rate || 0),
+          amount: Number(l.amount || 0),
+        };
+      });
 
       const unpaidPreviousBills = prevBillAmount
         ? [{ billNo: String(prevBillNo || 'Pichla Bill'), amount: Number(prevBillAmount || 0) }]
@@ -2856,7 +2872,7 @@ export default function OwnerBillModal({
                   ) : (
                     lots.map((l, idx) => (
                       <tr
-                        key={idx}
+                        key={l._rowKey || l.lotId || idx}
                         style={{
                           borderBottom: '1px solid var(--border)',
                           background: idx % 2 === 0 ? 'transparent' : 'var(--body-bg, rgba(0, 0, 0, 0.02))',
@@ -3085,7 +3101,7 @@ export default function OwnerBillModal({
               >
                 {paymentsList.map((p, pIdx) => (
                   <div
-                    key={pIdx}
+                    key={p._rowKey || p.paymentId || pIdx}
                     className="owner-bill-payment-row"
                     style={{
                       display: 'flex',
@@ -3462,7 +3478,7 @@ export default function OwnerBillModal({
                     const isClaim = s.kind === 'claim';
                     return (
                       <div
-                        key={sIdx}
+                        key={s._rowKey || s.paymentId || sIdx}
                         className="owner-bill-payment-row"
                         style={{
                           display: 'flex',

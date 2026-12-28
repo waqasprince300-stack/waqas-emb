@@ -16,6 +16,7 @@ const OwnerLedgerModal = lazy(() =>
   import(/* webpackChunkName: "owner-ledger-modal" */ '../components/ledger/OwnerLedgerModal')
 );
 import PaymentSlipCell from '../components/receipt/PaymentSlipCell';
+import { checkIsCombinedDupatta } from '../utils/ghausiaHelpers';
 import {
   compareRowsByUpdatedNewestFirst,
   formatDisplayDate,
@@ -536,6 +537,9 @@ export default function Payments() {
       return lotsForLinkedReceived.filter(
         (l) =>
           l.status === 'received back' &&
+          !l.ownerBillId &&
+          !l.billedInBillNo &&
+          !checkIsCombinedDupatta(l) &&
           !usedReceivedLotKeys.has(scopedLinkedLotKey(lotLinkValueFromLot(l), l.businessOwnerId))
       );
     }
@@ -554,7 +558,9 @@ export default function Payments() {
       const st = String(l.status || '').trim().toLowerCase();
       if (st !== 'completed' && st !== 'received back') return false;
       const byId = party.id != null && l.partyId != null && String(l.partyId) === String(party.id);
-      const byName = l.partyName && String(l.partyName).trim() === String(party.name).trim();
+      const byName =
+        l.partyName &&
+        String(l.partyName).trim().toLowerCase() === String(party.name).trim().toLowerCase();
       if (!byId && !byName) return false;
       if (usedPaidLotKeys.has(scopedLinkedLotKey(lotLinkValueFromLot(l), l.businessOwnerId))) return false;
       return true;
