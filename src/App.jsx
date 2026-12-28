@@ -13,10 +13,14 @@ import IosInstallPrompt from './components/IosInstallPrompt';
 import MarqueeBanner from './components/MarqueeBanner';
 import PartyMotivationBanner from './components/PartyMotivationBanner';
 import PartyPushNotificationBanner from './components/PartyPushNotificationBanner';
+import OfflineBanner from './components/OfflineBanner';
 import { preloadCoreRoutes } from './utils/routePreloader';
 
 const BroadcastModal = lazy(() =>
   import(/* webpackChunkName: "broadcast-modal" */ './components/BroadcastModal')
+);
+const GlobalQuickSearch = lazy(() =>
+  import(/* webpackChunkName: "global-quick-search" */ './components/GlobalQuickSearch')
 );
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -51,6 +55,7 @@ function AppShellRoute({ sidebarOpen, setSidebarOpen }) {
     if (isKhataRoute) {
       return (
         <div className="pk-standalone-shell">
+          <OfflineBanner />
           <Outlet />
         </div>
       );
@@ -69,10 +74,21 @@ function Layout({ children, sidebarOpen, setSidebarOpen }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { isAdmin } = useAuth();
+  const { refreshData } = useApp();
   const [broadcastModalOpen, setBroadcastModalOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
 
   useEffect(() => {
     const handleGlobalKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'k') {
+        if (typeof document !== 'undefined' && document.querySelector('.swal2-container')) {
+          return;
+        }
+        e.preventDefault();
+        setQuickSearchOpen((v) => !v);
+        return;
+      }
+
       const activeElement = document.activeElement;
       if (activeElement && (activeElement.tagName === 'INPUT' || activeElement.tagName === 'TEXTAREA')) {
         return;
@@ -161,8 +177,43 @@ function Layout({ children, sidebarOpen, setSidebarOpen }) {
 
       <div
         className="app-top-actions"
-        style={{ position: 'fixed', top: 'max(12px, env(safe-area-inset-top, 12px))', right: 'max(16px, env(safe-area-inset-right, 16px))', zIndex: 120, display: 'flex', alignItems: 'center', gap: '12px' }}
+        style={{ position: 'fixed', top: 'max(12px, env(safe-area-inset-top, 12px))', right: 'max(16px, env(safe-area-inset-right, 16px))', zIndex: 120, display: 'flex', alignItems: 'center', gap: '8px' }}
       >
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => setQuickSearchOpen(true)}
+          title="Quick Search (Ctrl + K)"
+          aria-label="Quick Search"
+          style={{
+            borderRadius: '20px',
+            padding: '6px 10px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            fontSize: 13,
+            fontWeight: 600,
+          }}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.35-4.35" />
+          </svg>
+          <span
+            className="hide-mobile"
+            style={{
+              fontSize: 10.5,
+              fontWeight: 700,
+              padding: '1px 5px',
+              borderRadius: 4,
+              border: '1px solid var(--border)',
+              color: 'var(--text-muted)',
+              lineHeight: 1.3,
+            }}
+          >
+            Ctrl K
+          </span>
+        </button>
         {isAdmin && (
           <button 
             type="button" 
@@ -178,6 +229,12 @@ function Layout({ children, sidebarOpen, setSidebarOpen }) {
         <NotificationBell />
       </div>
 
+      {quickSearchOpen && (
+        <Suspense fallback={null}>
+          <GlobalQuickSearch isOpen={quickSearchOpen} onClose={() => setQuickSearchOpen(false)} />
+        </Suspense>
+      )}
+
       {broadcastModalOpen && (
         <Suspense fallback={null}>
           <BroadcastModal isOpen={broadcastModalOpen} onClose={() => setBroadcastModalOpen(false)} />
@@ -185,6 +242,7 @@ function Layout({ children, sidebarOpen, setSidebarOpen }) {
       )}
 
       <main className={`app-main${isKhataRoute ? ' app-main--khata' : ''}`}>
+        <OfflineBanner onReconnect={() => refreshData?.({ force: true })} />
         <div className="app-main-inner">
           <PartyPushNotificationBanner />
           <PartyMotivationBanner />

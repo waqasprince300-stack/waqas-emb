@@ -7,7 +7,6 @@ import { NoteWithVoiceField, NoteReadOnlyBox } from '../voice/VoiceNoteControl';
 import { normalizedBusinessOwnerId } from '../../utils/businessWorkspace';
 import { toLocalYmd } from '../../utils/dateFilters';
 import {
-  partyFacingLedgerDisplayLabel,
   partyFacingLotStatusLabel,
 } from '../../utils/partyFacingLabels';
 

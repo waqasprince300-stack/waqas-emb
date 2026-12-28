@@ -3,9 +3,6 @@ import { SearchBar } from '../UI';
 import {
   DateRangeSelect,
 } from '../../utils/dateFilters';
-import {
-  partyFacingLedgerDisplayLabel,
-} from '../../utils/partyFacingLabels';
 
 import { partyFacingStatusLabel } from '../../utils/ledgerStatusHelpers';
 import { LotStatusChips } from '../lots/LotVisuals';
@@ -46,6 +43,7 @@ export default function PLToolbar({
   setComponentFilter,
   isAdmin,
   isParty,
+  onExportCsv,
 }) {
   return (
     <>
@@ -110,7 +108,18 @@ export default function PLToolbar({
         </div>
 
         {/* View Switcher: Table View vs Tile View (Mobile Only) */}
-        <div className="segmented-tabs mobile-view-switcher">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {typeof onExportCsv === 'function' && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm hide-print"
+              onClick={onExportCsv}
+              style={{ fontSize: 12, padding: '5px 10px', whiteSpace: 'nowrap' }}
+            >
+              <span className="hide-mobile">Export </span>CSV
+            </button>
+          )}
+          <div className="segmented-tabs mobile-view-switcher">
           <button
             type="button"
             className={`segmented-tab ${viewMode === 'table' ? 'active' : ''}`}
@@ -127,6 +136,7 @@ export default function PLToolbar({
           >
             Tiles
           </button>
+          </div>
         </div>
       </div>
 

@@ -21,9 +21,7 @@ import {
   hasPendingBillRevisionRequest,
   partyEditForLot,
 } from '../utils/partyLedgerNotifications';
-import {
-  partyFacingLedgerDisplayLabel,
-} from '../utils/partyFacingLabels';
+import { exportPartyLedgerCsv } from '../utils/csvExport';
 
 // Sub-components
 import PLSummaryCards from '../components/partyLedger/PLSummaryCards';
@@ -887,13 +885,34 @@ export default function PartyLedger() {
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, initialDataLoading, isParty]);
 
-  /** Deep link: /party-ledger?search=... or /party-ledger?lotNo=... */
+  /** Deep link: /party-ledger?search=... or /party-ledger?lotNo=... or ?tab=completed|other */
   useEffect(() => {
     const q = String(searchParams.get('search') || searchParams.get('lotNo') || '').trim();
-    if (!q || initialDataLoading) return;
-    setSearch(q);
-    setSearchField('all');
-  }, [searchParams, initialDataLoading]);
+    const tab = String(searchParams.get('tab') || '').trim().toLowerCase();
+    const shouldReset = searchParams.get('resetFilters') === '1';
+    if (initialDataLoading) return;
+    if (shouldReset) {
+      setStatusFilter('All');
+      setComponentFilter('All');
+      setDateRange('all');
+      if (!isParty) {
+        setPartyFilter('All');
+        setWorkspaceFilter('All');
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete('resetFilters');
+      next.delete('search');
+      next.delete('tab');
+      setSearchParams(next, { replace: true });
+    }
+    if (q) {
+      setSearch(q);
+      setSearchField('all');
+    }
+    if (tab === 'completed' || tab === 'other') {
+      setLedgerLotsTab(tab);
+    }
+  }, [searchParams, setSearchParams, initialDataLoading, isParty]);
 
 
   /** Deep link: /party-ledger?lotId=... -> show that lot (and open bill review if billReview=1). */
@@ -2146,6 +2165,40 @@ export default function PartyLedger() {
         setComponentFilter={setComponentFilter}
         isAdmin={isAdmin}
         isParty={isParty}
+        onExportCsv={() => {
+          if (!filtered.length) {
+            Swal.fire({
+              toast: true,
+              position: 'top-end',
+              icon: 'info',
+              title: 'Export karne ke liye koi lot nahi hai',
+              showConfirmButton: false,
+              timer: 2000,
+            });
+            return;
+          }
+          const wsLabel = isParty
+            ? 'My_Ledger'
+            : workspaceFilter === 'All'
+              ? 'All_Workspaces'
+              : businessOwners.find(
+                  (o) => String(o.id || o._id) === String(workspaceFilter)
+                )?.name || 'Workspace';
+          exportPartyLedgerCsv(filtered, {
+            isParty,
+            workspaceLabel: wsLabel,
+            getPartyName: (pid) => parties.find((p) => String(p.id) === String(pid))?.name || '',
+            includeWorkspace: Boolean(showWorkspaceCol),
+            getWorkspaceFn: (l) => (showWorkspaceColForLot(l) ? workspaceNameForLot(l) : ''),
+            getBillFn: (l) => {
+              const pe = ledgerPartyEdits[l.id] || {};
+              return isParty ? getPartyLedgerBillDisplay(pe) : getAdminLedgerOrBusinessBill(l, pe);
+            },
+            getStatusFn: (l) => getDisplayStatus(l),
+            getAllotDateFn: (l) => getPartyAllotDate(l),
+            getCompleteDateFn: (l) => getDisplayCompleteDate(l, ledgerPartyEdits[l.id] || {}),
+          });
+        }}
       />
 
       <div ref={listTopRef} />

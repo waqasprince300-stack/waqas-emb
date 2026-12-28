@@ -479,7 +479,7 @@ class ApiService {
     });
   }
 
-  async deleteBusinessOwner(id, opts = {}) {
+  async deleteBusinessOwner(id, _opts = {}) {
     const safe = encodeURIComponent(String(id ?? '').trim());
     return this.request(`/businessOwners/${safe}`, { method: 'DELETE' });
   }

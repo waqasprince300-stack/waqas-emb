@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import Swal from 'sweetalert2';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { apiService } from '../services/api';
@@ -17,10 +17,17 @@ const OwnerLedgerModal = lazy(() =>
 );
 import PaymentSlipCell from '../components/receipt/PaymentSlipCell';
 import { checkIsCombinedDupatta } from '../utils/ghausiaHelpers';
+import { exportPaymentsCsv } from '../utils/csvExport';
+import {
+  buildPartyStatementSummary,
+  downloadPartyStatementPdf,
+  openPartyStatementWhatsApp,
+} from '../utils/partyStatement';
 import {
   compareRowsByUpdatedNewestFirst,
   formatDisplayDate,
   DateRangeSelect,
+  dateRangeLabel,
   isWithinDateRange,
   toLocalYmd,
 } from '../utils/dateFilters';
@@ -223,6 +230,7 @@ const MobileStickyRecordAction = React.memo(function MobileStickyRecordAction({ 
 export default function Payments() {
   const isMobile = useIsMobile();
   const location = useLocation();
+  const navigate = useNavigate();
   const {
     payments,
     reportingPayments,
@@ -269,18 +277,9 @@ export default function Payments() {
   });
   const [errors, setErrors] = useState({});
   const [paymentSaving, setPaymentSaving] = useState(false);
+  const [selfPdfBusy, setSelfPdfBusy] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const listTopRef = useRef(null);
-
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    if (params.get('action') === 'new') {
-      setModal(true);
-    }
-  }, [location.search]);
-  const [showSummaryCards, setShowSummaryCards] = useState(() => {
-    return localStorage.getItem('hidePaymentsSummary') !== 'true';
-  });
 
   const handleOpenNewPayment = useCallback(() => {
     setErrors({});
@@ -297,6 +296,22 @@ export default function Payments() {
     });
     setModal(true);
   }, [activeBusinessOwnerId]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('action') === 'new') {
+      handleOpenNewPayment();
+      params.delete('action');
+      params.delete('t');
+      const nextSearch = params.toString();
+      navigate(nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname, {
+        replace: true,
+      });
+    }
+  }, [location.search, location.pathname, navigate, handleOpenNewPayment]);
+  const [showSummaryCards, setShowSummaryCards] = useState(() => {
+    return localStorage.getItem('hidePaymentsSummary') !== 'true';
+  });
 
   const visibleDbPayments = useMemo(() => {
     if (!isParty) return reportingPayments.filter((p) => p.type !== 'Tally');
@@ -470,23 +485,9 @@ export default function Payments() {
   const paginatedPayments = sortedFiltered.slice(pageStart, pageStart + PAGE_SIZE);
 
   useEffect(() => {
-    const handleOpenPayment = () => {
-      setErrors({});
-      setForm({
-        type: 'Received',
-        amount: '',
-        party: 'Owner',
-        date: '',
-        note: '',
-        linkedLot: '',
-        ownerWorkspaceId: activeBusinessOwnerId || '',
-        receipt: '',
-      });
-      setModal(true);
-    };
-    window.addEventListener('open-new-payment', handleOpenPayment);
-    return () => window.removeEventListener('open-new-payment', handleOpenPayment);
-  }, [activeBusinessOwnerId]);
+    window.addEventListener('open-new-payment', handleOpenNewPayment);
+    return () => window.removeEventListener('open-new-payment', handleOpenNewPayment);
+  }, [handleOpenNewPayment]);
 
 
 
@@ -1421,15 +1422,125 @@ export default function Payments() {
             </>
           )}
         </select>
-        {isParty && (
-          <button
-            className="btn btn-view-mode hide-print pl-toolbar-filter"
-            onClick={() => window.print()}
-            style={{ fontSize: 13, padding: '4px 10px', whiteSpace: 'nowrap' }}
-          >
-            Download PDF
-          </button>
-        )}
+        {isParty && (() => {
+          const buildSelfSummary = () => {
+            const withinRange = (row) =>
+              dateRange === 'all' ||
+              isWithinDateRange(row?.date || row?.createdAt, dateRange, customDateRange);
+            const allRows = [
+              ...syntheticPartyBills.filter(withinRange),
+              ...visibleDbPayments.filter(withinRange),
+            ].sort((a, b) => compareRowsByUpdatedNewestFirst(b, a, 'payment'));
+            let running = 0;
+            const chronoRows = allRows.map((r) => {
+              const amt = Number(r.amount || 0);
+              const isWork = Boolean(r._synthetic || r.type === 'Bill');
+              const isReceivedByBiz = !isWork && r.type === 'Received';
+              const credit = isWork || isReceivedByBiz ? amt : 0;
+              const debit = !isWork && !isReceivedByBiz ? amt : 0;
+              running += credit - debit;
+              return {
+                dateLabel: r.date ? formatDisplayDate(r.date) : '-',
+                details: isWork
+                  ? [
+                      'Kaam Bill',
+                      r.linkedLot ? `Lot #${r.linkedLot}` : '',
+                      r.linkedDesignNo ? `(${r.linkedDesignNo})` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : [
+                      isReceivedByBiz ? 'Wapasi' : 'Payment Received',
+                      r.linkedLot ? `Lot #${r.linkedLot}` : '',
+                      r.note || '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
+                credit,
+                debit,
+                balanceAfter: running,
+              };
+            });
+            return buildPartyStatementSummary({
+              partyName: user?.partyName || user?.name || 'Party Account',
+              periodLabel: dateRangeLabel(dateRange, customDateRange),
+              businessTitle: 'Seam & Grace',
+              perspective: 'party',
+              rows: chronoRows,
+              totalWork: partyStatementSummary?.billed || 0,
+              totalPaid: partyStatementSummary?.paidFromAdmin || 0,
+              totalReceivedFromParty: partyStatementSummary?.paidToBusiness || 0,
+              netBalance: partyStatementSummary?.due || 0,
+              completedLotsCount: syntheticPartyBills.filter(withinRange).length,
+            });
+          };
+          const handleSelfPdf = async () => {
+            setSelfPdfBusy(true);
+            try {
+              await downloadPartyStatementPdf(buildSelfSummary());
+            } catch (err) {
+              Swal.fire({
+                icon: 'error',
+                title: 'PDF Failed',
+                text: err?.message || 'Statement PDF banate waqt masla aaya.',
+              });
+            } finally {
+              setSelfPdfBusy(false);
+            }
+          };
+          return (
+            <>
+              <button
+                type="button"
+                className="btn btn-view-mode hide-print pl-toolbar-filter"
+                disabled={selfPdfBusy}
+                onClick={handleSelfPdf}
+                style={{ fontSize: 13, padding: '4px 10px', whiteSpace: 'nowrap' }}
+              >
+                {selfPdfBusy ? 'Generating…' : '📄 Statement PDF'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-view-mode hide-print pl-toolbar-filter"
+                onClick={() => openPartyStatementWhatsApp(buildSelfSummary())}
+                style={{ fontSize: 13, padding: '4px 10px', whiteSpace: 'nowrap', color: 'var(--success, #15803d)' }}
+              >
+                💬 WhatsApp
+              </button>
+            </>
+          );
+        })()}
+        <button
+          type="button"
+          className="btn btn-view-mode hide-print pl-toolbar-filter"
+          onClick={() => {
+            if (!filtered.length) {
+              paymentToast('info', 'Export karne ke liye koi payment record nahi hai');
+              return;
+            }
+            const wsLabel = isParty
+              ? 'My_Payments'
+              : ownerNameFilter === 'All'
+                ? 'All_Workspaces'
+                : businessOwners.find(
+                    (o) => String(o.id || o._id) === String(ownerNameFilter)
+                  )?.name || 'Workspace';
+            exportPaymentsCsv(sortedFiltered, {
+              isParty,
+              workspaceLabel: wsLabel,
+              getTypeLabelFn: (p) => adminPaymentTypeLabel(p),
+              getPartyLabelFn: (p) => adminPaymentPartyLabel(p, businessOwners),
+              getWorkspaceLabelFn: (p) => {
+                const w = paymentOwnerColumn(p);
+                return w === '—' ? '' : w;
+              },
+              getDesignFn: (p) => resolveLinkedLotDesignDisplay(p, lotsLookupForLinks).designLabel || '',
+            });
+          }}
+          style={{ fontSize: 13, padding: '4px 10px', whiteSpace: 'nowrap' }}
+        >
+          Export CSV
+        </button>
         <span className="pl-toolbar-meta" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
           {filtered.length} records
         </span>

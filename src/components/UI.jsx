@@ -17,7 +17,7 @@ function onGlobalModalKeyDown(e) {
   }
 }
 
-function lockBodyScroll() {
+export function lockBodyScroll() {
   if (typeof document === 'undefined') return;
   if (openModalCount === 0) {
     savedBodyOverflow = document.body.style.overflow || '';
@@ -26,7 +26,7 @@ function lockBodyScroll() {
   openModalCount += 1;
 }
 
-function unlockBodyScroll() {
+export function unlockBodyScroll() {
   if (typeof document === 'undefined') return;
   openModalCount = Math.max(0, openModalCount - 1);
   if (openModalCount === 0) {
@@ -34,7 +34,7 @@ function unlockBodyScroll() {
   }
 }
 
-function registerModalEscape(closeFn) {
+export function registerModalEscape(closeFn) {
   if (typeof window === 'undefined') return () => {};
   const entry = { id: ++escapeSeq, close: closeFn };
   modalEscapeStack.push(entry);
@@ -50,14 +50,27 @@ function registerModalEscape(closeFn) {
   };
 }
 
-export function Modal({ title, onClose, children, footer, wide, onFormSubmit, overlayClassName, maxWidth }) {
+export function Modal({ title, onClose, beforeClose, children, footer, wide, onFormSubmit, overlayClassName, maxWidth }) {
   const [isClosing, setIsClosing] = useState(false);
   const closingRef = useRef(false);
+  const confirmingRef = useRef(false);
   const timerRef = useRef(null);
   const onCloseRef = useRef(onClose);
+  const beforeCloseRef = useRef(beforeClose);
   onCloseRef.current = onClose;
+  beforeCloseRef.current = beforeClose;
 
-  const requestClose = useCallback(() => {
+  const requestClose = useCallback(async () => {
+    if (closingRef.current || confirmingRef.current) return;
+    if (typeof beforeCloseRef.current === 'function') {
+      confirmingRef.current = true;
+      try {
+        const allow = await beforeCloseRef.current();
+        if (allow === false) return;
+      } finally {
+        confirmingRef.current = false;
+      }
+    }
     if (closingRef.current) return;
     closingRef.current = true;
     setIsClosing(true);
@@ -194,10 +207,19 @@ export function SearchBar({
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-        e.preventDefault();
-        inputRef.current?.focus();
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = document.activeElement;
+      if (
+        el &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.tagName === 'SELECT' ||
+          el.isContentEditable)
+      ) {
+        return;
       }
+      e.preventDefault();
+      inputRef.current?.focus();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -256,7 +278,7 @@ export function SearchBar({
           />
           {!value && (
             <div className="search-shortcut-hint">
-              <span>Ctrl K</span>
+              <span>/</span>
             </div>
           )}
           {value && (

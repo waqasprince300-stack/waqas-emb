@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { useApp } from '../context/AppContext';
 import { Modal, FormGroup, SearchBar, EmptyState, ConfirmDialog, HighlightText, PaginationFooter } from '../components/UI';
@@ -22,6 +23,12 @@ import { getAdminLedgerOrBusinessBill, getPartyLedgerBillDisplay } from '../util
 import useDebounce from '../hooks/useDebounce';
 import PaymentSlipCell from '../components/receipt/PaymentSlipCell';
 import { formatLakhCrore } from '../utils/numberToWords';
+import {
+  buildPartyStatementSummary,
+  downloadPartyStatementPdf,
+  formatPartyStatementWhatsAppText,
+  openPartyStatementWhatsApp,
+} from '../utils/partyStatement';
 
 function toPartyFormFields(initial, businessOwners = []) {
   if (!initial) {
@@ -501,6 +508,26 @@ export default function Parties() {
     [customStart, customEnd]
   );
   const [transactionParty, setTransactionParty] = useState(null);
+  const [statementPdfBusy, setStatementPdfBusy] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const partyIdParam = String(params.get('partyId') || '').trim();
+    if (!partyIdParam) return;
+    const match = (parties || []).find(
+      (p) => String(p.id ?? p._id ?? '') === partyIdParam
+    );
+    if (match) {
+      setTransactionParty(match);
+      params.delete('partyId');
+      const nextSearch = params.toString();
+      navigate(nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname, {
+        replace: true,
+      });
+    }
+  }, [location.search, location.pathname, navigate, parties]);
   const [ledgerSearch, setLedgerSearch] = useState('');
   const [ledgerPage, setLedgerPage] = useState(1);
   const ledgerListTopRef = useRef(null);
@@ -1523,6 +1550,123 @@ export default function Parties() {
                           ? 'Paid more than billed — advance with this party.'
                           : 'Settled up in this period.'}
                     </div>
+                    {(() => {
+                      const totalWork = withBalance.reduce(
+                        (sum, r) => (r.kind === 'lot' ? sum + Number(r.liye || 0) : sum),
+                        0
+                      );
+                      const totalPaid = withBalance.reduce(
+                        (sum, r) => (r.kind === 'paid' ? sum + Number(r.diye || 0) : sum),
+                        0
+                      );
+                      const totalReceivedFromParty = withBalance.reduce(
+                        (sum, r) => (r.kind === 'paid' ? sum + Number(r.liye || 0) : sum),
+                        0
+                      );
+                      const completedLotsCount = withBalance.filter(
+                        (r) => r.kind === 'lot' && Number(r.liye || 0) > 0
+                      ).length;
+                      const statementRows = withBalance
+                        .filter((r) => Number(r.liye || 0) > 0 || Number(r.diye || 0) > 0)
+                        .map((r) => {
+                          const rawLot = String(r.lotNo || '').trim();
+                          const isDupLot = r.kind === 'lot' && r.lot?.suitComponent === 'dupatta';
+                          const fmtLotNo =
+                            rawLot && isDupLot && !/-d$/i.test(rawLot) && !/\(d\)$/i.test(rawLot)
+                              ? `${rawLot}-D`
+                              : rawLot || '-';
+                          return {
+                            dateLabel: r.whenDate ? formatDisplayDate(r.whenDate) : '-',
+                            details:
+                              r.kind === 'lot'
+                                ? `Lot #${fmtLotNo}${r.designNo ? ` (${r.designNo})` : ''}`
+                                : [r.paymentType || 'Paid', r.linkedLot ? `Lot ${r.linkedLot}` : '', r.note]
+                                    .filter(Boolean)
+                                    .join(' · '),
+                            credit: Number(r.liye || 0),
+                            debit: Number(r.diye || 0),
+                            balanceAfter: r.balanceAfter,
+                          };
+                        });
+                      const statementSummary = buildPartyStatementSummary({
+                        partyName: transactionParty.name,
+                        partyPhone: transactionParty.phone || '',
+                        periodLabel: dateRangeLabel(dateRange, customRange),
+                        businessTitle: 'Seam & Grace',
+                        rows: statementRows,
+                        totalWork,
+                        totalPaid,
+                        totalReceivedFromParty,
+                        netBalance,
+                        completedLotsCount,
+                      });
+                      const handlePdf = async () => {
+                        setStatementPdfBusy(true);
+                        try {
+                          await downloadPartyStatementPdf(statementSummary);
+                        } catch (err) {
+                          Swal.fire({
+                            icon: 'error',
+                            title: 'PDF Failed',
+                            text: err?.message || 'Could not generate party statement PDF.',
+                          });
+                        } finally {
+                          setStatementPdfBusy(false);
+                        }
+                      };
+                      const handleCopy = async () => {
+                        const text = formatPartyStatementWhatsAppText(statementSummary);
+                        try {
+                          await navigator.clipboard.writeText(text);
+                        } catch {
+                          const ta = document.createElement('textarea');
+                          ta.value = text;
+                          document.body.appendChild(ta);
+                          ta.select();
+                          document.execCommand('copy');
+                          document.body.removeChild(ta);
+                        }
+                        Swal.fire({
+                          toast: true,
+                          position: 'top-end',
+                          icon: 'success',
+                          title: 'Party statement copied',
+                          showConfirmButton: false,
+                          timer: 2000,
+                        });
+                      };
+                      return (
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={handlePdf}
+                            disabled={statementPdfBusy}
+                            style={{ fontSize: 12, padding: '5px 10px' }}
+                          >
+                            {statementPdfBusy ? 'Generating…' : '📄 Statement PDF'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() =>
+                              openPartyStatementWhatsApp(statementSummary, transactionParty.phone || '')
+                            }
+                            style={{ fontSize: 12, padding: '5px 10px', color: 'var(--success, #15803d)', fontWeight: 700 }}
+                          >
+                            💬 WhatsApp
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={handleCopy}
+                            style={{ fontSize: 12, padding: '5px 10px' }}
+                          >
+                            📋 Copy
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Search, Entry Count & Top Prev/Next Controls (Desktop + Mobile responsive) */}

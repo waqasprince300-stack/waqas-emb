@@ -200,6 +200,7 @@ function LotForm({
   defaultNewLotOwnerId,
   onJumpToLinkedLot,
   onSeparateBill,
+  onDirtyChange,
 }) {
   const { patchLotVoiceNotes } = useApp();
   const isLockedInOwnerBill = Boolean(initial && (initial.billedInBillNo || initial.ownerBillId));
@@ -359,6 +360,49 @@ function LotForm({
   const [mergedDupattaAmount, setMergedDupattaAmount] = useState(0);
   const [manualLotNumbersRaw, setManualLotNumbersRaw] = useState('');
   const [bulkCount, setBulkCount] = useState(5);
+  const initialFormSnapshotRef = useRef(null);
+
+  const formDirtySnapshot = useMemo(() => {
+    try {
+      return JSON.stringify({
+        form,
+        lotCreationMode,
+        bulkCount,
+        manualLotNumbersRaw,
+        moveToBusinessOwnerId,
+      });
+    } catch {
+      return '';
+    }
+  }, [form, lotCreationMode, bulkCount, manualLotNumbersRaw, moveToBusinessOwnerId]);
+
+  if (initialFormSnapshotRef.current === null && formDirtySnapshot) {
+    initialFormSnapshotRef.current = formDirtySnapshot;
+  }
+
+  const isNoteDirty = Boolean(
+    mainNotes.buildNoteMeta() !== null ||
+      dupattaNotes.buildNoteMeta() !== null
+  );
+  const isFormDirty =
+    Boolean(
+      initialFormSnapshotRef.current &&
+        formDirtySnapshot !== initialFormSnapshotRef.current
+    ) || isNoteDirty;
+
+  useEffect(() => {
+    onDirtyChange?.(isFormDirty);
+  }, [isFormDirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (!isFormDirty || saving) return undefined;
+    const handleBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isFormDirty, saving]);
 
   const updateBulkCount = (delta) => {
     setBulkCount((prev) => {

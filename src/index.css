@@ -1163,7 +1163,7 @@ tbody tr:last-child td {
   margin-bottom: 24px;
   flex-wrap: wrap;
   gap: 12px;
-  padding-right: 220px; /* Space for fixed app-top-actions */
+  padding-right: 290px; /* Space for fixed app-top-actions */
 }
 
 .mobile-only-sticky-action {
@@ -6813,6 +6813,14 @@ tr.stagger-item {
     padding: 0 10px;
     font-size: 11.5px;
     gap: 4px;
+  }
+
+  .ghausia-csv-btn {
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 0 9px !important;
+    font-size: 11.5px !important;
+    border-radius: 9px !important;
   }
 
   .ghausia-add-lot-btn {

@@ -6,9 +6,6 @@ import { VoiceNotePlayerPill } from '../voice/VoiceNoteControl';
 import { getPartyLedgerBillDisplay } from '../../utils/partyBillPrivacy';
 import { normalizedBusinessOwnerId } from '../../utils/businessWorkspace';
 import { formatDisplayDate } from '../../utils/dateFilters';
-import {
-  partyFacingLedgerDisplayLabel,
-} from '../../utils/partyFacingLabels';
 // removed unused import
 
 import { partyFacingStatusLabel, adminLotNotDispatched } from '../../utils/ledgerStatusHelpers';

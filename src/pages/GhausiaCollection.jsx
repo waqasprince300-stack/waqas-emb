@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
 import Swal from 'sweetalert2';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import {
   billBelongsToWorkspace,
@@ -8,19 +8,13 @@ import {
   sortOwnerBillsNewestFirst,
 } from '../utils/ownerBillDefaults';
 import BusinessOwnerSwitcher from '../components/BusinessOwnerSwitcher';
-import LotStatusSelect from '../components/LotStatusSelect';
-import PartyPickerSelect from '../components/PartyPickerSelect';
 import {
   Modal,
-  FormGroup,
   StatusBadge as _StatusBadge,
-  ActionBtn,
   SearchBar,
-  EmptyState,
   ConfirmDialog,
   PaginationFooter,
 } from '../components/UI';
-import Loader from '../components/Loader';
 import LoaderDashboard from '../components/LoaderDashboard';
 import {
   DateRangeSelect,
@@ -28,22 +22,13 @@ import {
   getWorkspaceLotDate,
   compareWorkspaceLots,
   compareBillableLotsNewestFirst,
-  formatDisplayDate,
   parseDateValue,
   toLocalYmd,
 } from '../utils/dateFilters';
 import { workspaceDisplayTitleForLot } from '../utils/businessWorkspace';
-import { getAdminLedgerOrBusinessBill, getBusinessBillAmount } from '../utils/partyBillPrivacy';
-import { generateSerialLotNumbers, previewSerialLotNumbers } from '../utils/lotSerial';
+import { getBusinessBillAmount } from '../utils/partyBillPrivacy';
+import { exportWorkspaceLotsCsv } from '../utils/csvExport';
 import {
-  getRecentPartyIds,
-  getRememberedItemTypes,
-  getMachineHeadConfig,
-  getAllMachineHeads,
-  addCustomMachineHead,
-  setDefaultMachineHead,
-  removeCustomMachineHead,
-  BASE_MACHINE_HEADS,
   rememberLotFormSave,
 } from '../utils/lotFieldMemory';
 import {
@@ -97,6 +82,7 @@ const modalLoadingFallback = (
 export default function GhausiaCollection() {
   const isMobile = useIsMobile();
   const location = useLocation();
+  const navigate = useNavigate();
   const {
     ghausiaLots,
     reportingLots,
@@ -111,7 +97,6 @@ export default function GhausiaCollection() {
     partyEdits: partyEditsSingleWorkspace,
     payments: paymentsSingleWorkspace,
     addPayment,
-    deletePayment,
     updatePartyEdit,
     initialDataLoading,
     scopedDataLoading,
@@ -204,34 +189,137 @@ export default function GhausiaCollection() {
   const BILLABLE_PAGE_SIZE = 5;
   /** Instant UI while complete/settle API calls finish (removed when server state catches up). */
   const [optimisticCompletions, setOptimisticCompletions] = useState({});
+  const lotFormDirtyRef = useRef(false);
+  const openedBillDeepLinkRef = useRef('');
+
+  const confirmCloseLotModal = async () => {
+    if (lotSaving) return false;
+    if (!lotFormDirtyRef.current) return true;
+    const res = await Swal.fire({
+      icon: 'warning',
+      title: 'Unsaved Lot Changes',
+      text: 'Lot form mein tabdeeli abhi save nahi hui. Kya aap waqai band karna chahte hain?',
+      showCancelButton: true,
+      confirmButtonText: 'Haan, band karein',
+      cancelButtonText: 'Wapas jayein',
+      confirmButtonColor: '#dc2626',
+    });
+    return Boolean(res.isConfirmed);
+  };
+
+  const requestCloseLotModal = async () => {
+    const allowed = await confirmCloseLotModal();
+    if (!allowed) return;
+    lotFormDirtyRef.current = false;
+    setModal(null);
+    setEditing(null);
+  };
+
+  useEffect(() => {
+    if (!modal) lotFormDirtyRef.current = false;
+  }, [modal]);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get('viewAll') === '1' && businessOwners?.length > 1) {
+    const shouldViewAll = params.get('viewAll') === '1';
+    const shouldReset = params.get('resetFilters') === '1';
+    const actionParam = params.get('action');
+    const statusParam = params.get('status');
+    const tabParam = String(params.get('tab') || '').toLowerCase();
+    const compParam = params.get('component') || params.get('componentType') || params.get('type');
+    const q = params.get('search') || params.get('lotNo') || params.get('lotNumber');
+    const stuckParam = params.get('stuckLotIds');
+
+    let dirtyUrl = false;
+    if (shouldViewAll && businessOwners?.length > 1) {
       selectAllWorkspacesView?.();
     }
-    if (params.get('action') === 'new') {
+    if (shouldReset) {
+      setPartyFilter('All');
+      setStatusFilter('All');
+      setComponentFilter('All');
+      setDateRange('all');
+      setHighlightedBillableLotId(null);
+      setStuckLotIdsFilter([]);
+      params.delete('resetFilters');
+      params.delete('search');
+      params.delete('tab');
+      params.delete('viewAll');
+      dirtyUrl = true;
+    }
+    if (actionParam === 'new') {
+      setEditing(null);
       setModal('form');
+      params.delete('action');
+      params.delete('t');
+      dirtyUrl = true;
     }
-    if (params.get('status')) {
-      setStatusFilter(params.get('status'));
+    if (statusParam) {
+      setStatusFilter(statusParam);
     }
-    const compParam = params.get('component') || params.get('componentType') || params.get('type');
+    if (tabParam === 'completed' || tabParam === 'others') {
+      setLotTableTab(tabParam);
+    }
     if (compParam && ['main', 'dupatta'].includes(compParam.toLowerCase())) {
       setComponentFilter(compParam.toLowerCase());
     }
-    const q = params.get('search') || params.get('lotNo') || params.get('lotNumber');
     if (q) {
       setSearch(q);
       setSearchField('all');
     }
-    const stuckParam = params.get('stuckLotIds');
     if (stuckParam) {
       setStuckLotIdsFilter(
         stuckParam.split(',').map((s) => s.trim()).filter(Boolean)
       );
     }
-  }, [location.search, businessOwners?.length, selectAllWorkspacesView]);
+    if (dirtyUrl) {
+      const nextSearch = params.toString();
+      navigate(nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname, {
+        replace: true,
+      });
+    }
+  }, [location.search, location.pathname, navigate, businessOwners?.length, selectAllWorkspacesView]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const openBillId = String(params.get('openBillId') || '').trim();
+    if (!openBillId) {
+      openedBillDeepLinkRef.current = '';
+      return;
+    }
+    if (openedBillDeepLinkRef.current === openBillId) return;
+    if (!Array.isArray(reportingOwnerBills) || reportingOwnerBills.length === 0) return;
+    const billMatch = reportingOwnerBills.find(
+      (b) => String(b.id || b._id || '') === openBillId
+    );
+    if (!billMatch) return;
+    openedBillDeepLinkRef.current = openBillId;
+    const targetOwner = String(
+      params.get('billOwnerId') || billMatch.businessOwnerId || ''
+    ).trim();
+    if (targetOwner) {
+      setBillTargetOwnerId(targetOwner);
+      if (!viewAllWorkspaces && String(activeBusinessOwnerId || '') !== targetOwner) {
+        selectBusinessOwner?.(targetOwner);
+      }
+    }
+    setSelectedBillToView(billMatch);
+    setShowOwnerBillModal(true);
+    params.delete('openBillId');
+    params.delete('billOwnerId');
+    const nextSearch = params.toString();
+    navigate(nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname, {
+      replace: true,
+    });
+  }, [
+    location.search,
+    location.pathname,
+    navigate,
+    reportingOwnerBills,
+    viewAllWorkspaces,
+    activeBusinessOwnerId,
+    selectBusinessOwner,
+  ]);
 
   const effectiveCollectionLots = useMemo(() => {
     if (!Object.keys(optimisticCompletions).length) return collectionLots;
@@ -2033,6 +2121,32 @@ export default function GhausiaCollection() {
             </button>
             <button
               type="button"
+              className="btn btn-secondary ghausia-csv-btn"
+              onClick={() => {
+                if (!filtered.length) {
+                  Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'info',
+                    title: 'Export karne ke liye koi lot nahi hai',
+                    showConfirmButton: false,
+                    timer: 2000,
+                  });
+                  return;
+                }
+                exportWorkspaceLotsCsv(filtered, {
+                  getPartyName,
+                  workspaceLabel: activeWorkspace?.name || 'All_Workspaces',
+                });
+              }}
+              title="Export current filtered lots to Excel CSV"
+              style={{ fontSize: 12.5, padding: '7px 11px', whiteSpace: 'nowrap' }}
+            >
+              <span className="ghausia-desktop-inline">Export CSV</span>
+              <span className="ghausia-mobile-inline">CSV</span>
+            </button>
+            <button
+              type="button"
               className="btn btn-primary ghausia-add-lot-btn"
               onClick={openAdd}
             >
@@ -2463,11 +2577,11 @@ export default function GhausiaCollection() {
         return (
           <Modal
             title={editing ? (editing.suitComponent === 'dupatta' ? 'Edit Lot (Dupatta)' : 'Edit Lot') : 'Add New Lot'}
+            beforeClose={confirmCloseLotModal}
             onClose={() => {
-              if (!lotSaving) {
-                setModal(null);
-                setEditing(null);
-              }
+              lotFormDirtyRef.current = false;
+              setModal(null);
+              setEditing(null);
             }}
           >
             <LotForm
@@ -2489,11 +2603,9 @@ export default function GhausiaCollection() {
                   : null
               }
               onSave={handleSave}
-              onClose={() => {
-                if (!lotSaving) {
-                  setModal(null);
-                  setEditing(null);
-                }
+              onClose={requestCloseLotModal}
+              onDirtyChange={(dirty) => {
+                lotFormDirtyRef.current = dirty;
               }}
               onSeparateBill={handleSeparateDupattaBill}
               parties={parties}

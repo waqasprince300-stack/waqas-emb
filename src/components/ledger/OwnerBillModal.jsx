@@ -10,8 +10,24 @@ import { formatLakhCrore } from '../../utils/numberToWords';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
 import { computeOwnerBillNextDefaults, billBelongsToWorkspace } from '../../utils/ownerBillDefaults';
 import { downloadOwnerBillPdf } from '../../utils/ownerBillPdf';
-import { LotKindBadge } from '../lots/LotVisuals';
-import { lotStatusTone, adminStatusShortLabel, pairLinkedLots } from '../../utils/lotStatusVisuals';
+import {
+  STANDARD_BILL_ROWS,
+  STANDARD_BILL_LOTS_LIMIT,
+  makeBillRowKey,
+  localTodayISO,
+  isPreFirstBillHistoricalPayment,
+  formatShortWasooliNote,
+  formatShortDateYY,
+  toStandardDateIso,
+  getPaymentSortScore,
+  formatBillLotNo,
+  isCombinedDupattaCandidate,
+  isOwnerCashPaymentParty,
+  resolveCandidateBillableAmount,
+  fallbackCopyText,
+} from './ownerBillHelpers';
+import LotPickerModal from './OwnerBillLotPickerModal';
+import OwnerBillAuditSection from './OwnerBillAuditSection';
 
 /**
  * OwnerBillModal (Sleek, High-Contrast & Professional Design)
@@ -24,155 +40,6 @@ import { lotStatusTone, adminStatusShortLabel, pairLinkedLots } from '../../util
  * - 1-Page Physical Bill Pad Layout (fits neatly on 1 page for Print / PDF)
  * - 1-Click WhatsApp Roman Urdu Summary
  */
-
-const STANDARD_BILL_ROWS = 15;
-const STANDARD_BILL_LOTS_LIMIT = 15;
-
-let _ownerBillRowSeq = 0;
-const makeBillRowKey = (prefix) => `${prefix}_${Date.now()}_${++_ownerBillRowSeq}`;
-
-const localTodayISO = () => {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
-
-function isPreFirstBillHistoricalPayment(p, firstBillAnchorMs) {
-  if (!firstBillAnchorMs || !p) return false;
-  if (p.isBillManualCash || p.ownerBillId) return false;
-  const payMs = new Date(p.createdAt || p.date || 0).getTime();
-  return Number.isFinite(payMs) && payMs > 0 && payMs < firstBillAnchorMs;
-}
-
-const formatShortWasooliNote = (note) => {
-  if (!note) return '';
-  const s = String(note).trim();
-  if (s.toLowerCase().includes('bill revision adjustment')) return 'Adjustment';
-  if (s.length > 20) return s.slice(0, 18) + '…';
-  return s;
-};
-
-const formatShortDateYY = (dateVal) => {
-  if (!dateVal) return '—';
-  const str = String(dateVal).trim();
-  if (/^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$/.test(str)) {
-    const parts = str.split(/[/-]/);
-    const day = parts[0].padStart(2, '0');
-    const month = parts[1].padStart(2, '0');
-    const yy = parts[2].slice(-2);
-    return `${day}-${month}-${yy}`;
-  }
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    const parts = str.slice(0, 10).split('-');
-    const yy = parts[0].slice(-2);
-    return `${parts[2]}-${parts[1]}-${yy}`;
-  }
-  const d = new Date(dateVal);
-  if (!isNaN(d.getTime())) {
-    const day = String(d.getDate()).padStart(2, '0');
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const yy = String(d.getFullYear()).slice(-2);
-    return `${day}-${month}-${yy}`;
-  }
-  return str;
-};
-
-const toStandardDateIso = (dateVal) => {
-  if (!dateVal) return '9999-99-99';
-  const str = String(dateVal).trim();
-  if (/^\d{1,2}[/-]\d{1,2}[/-]\d{4}$/.test(str)) {
-    const parts = str.split(/[/-]/);
-    const day = parts[0].padStart(2, '0');
-    const month = parts[1].padStart(2, '0');
-    const year = parts[2];
-    return `${year}-${month}-${day}`;
-  }
-  if (/^\d{1,2}[/-]\d{1,2}[/-]\d{2}$/.test(str)) {
-    const parts = str.split(/[/-]/);
-    const day = parts[0].padStart(2, '0');
-    const month = parts[1].padStart(2, '0');
-    const year = `20${parts[2]}`;
-    return `${year}-${month}-${day}`;
-  }
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    return str.slice(0, 10);
-  }
-  const d = new Date(dateVal);
-  if (!isNaN(d.getTime())) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
-  return str;
-};
-
-const getPaymentSortScore = (p, originalIdx = 0) => {
-  if (!p) return 0;
-  // 1. Check createdAt timestamp (ms)
-  if (p.createdAt) {
-    const t = new Date(p.createdAt).getTime();
-    if (!Number.isNaN(t) && t > 0) return t;
-  }
-  // 2. Check MongoDB ObjectId (first 8 hex chars encode Unix seconds → convert to ms for consistent scale)
-  const idStr = String(p.paymentId || p.id || p._id || '').trim();
-  if (/^[0-9a-fA-F]{24}$/.test(idStr)) {
-    return parseInt(idStr.slice(0, 8), 16) * 1000;
-  }
-  // 3. Fallback ordinal installment at start of note (e.g. "1st", "2nd", "14th")
-  const noteMatch = String(p.note || '').trim().match(/^(\d+)(?:st|nd|rd|th)?\b/i);
-  if (noteMatch) {
-    return parseInt(noteMatch[1], 10);
-  }
-  return originalIdx;
-};
-
-const formatBillLotNo = (l) => {
-  if (!l) return '';
-  let no = String(l.lotNo || l.lotNumber || '').trim();
-  if (l.suitComponent === 'dupatta' && no && !no.endsWith('-D') && !no.endsWith('(D)')) {
-    no = `${no}-D`;
-  }
-  return no;
-};
-
-const isCombinedDupattaCandidate = (l) => {
-  if (!l || l.suitComponent !== 'dupatta') return false;
-  const amtVal = Number(l.businessBillAmount ?? l.billAmount ?? 0);
-  if (l.ownerBillingChoice === 'combined') return true;
-  if (l.ownerBillingChoice === 'separate') return false;
-  return amtVal === 0;
-};
-
-const isOwnerCashPaymentParty = (p, ownerNameLower = '') => {
-  const partyLower = String(p?.party || '').trim().toLowerCase();
-  if (partyLower === 'owner' || partyLower === '') return true;
-  return Boolean(ownerNameLower && ownerNameLower !== 'owner' && partyLower === ownerNameLower);
-};
-
-const resolveCandidateBillableAmount = (l) => {
-  const raw = Number(l?.businessBillAmount ?? l?.billAmount ?? 0);
-  const settled = Number(l?._ownerSettledAmount || 0);
-  if (settled > 0) return Math.max(0, raw - settled);
-  return raw;
-};
-
-const fallbackCopyText = (str) => {
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = str;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-  } catch (_) {
-    // ignore clipboard error
-  }
-};
 
 export default function OwnerBillModal({
   ownerId,
@@ -443,6 +310,101 @@ export default function OwnerBillModal({
   const dismissedRolloverRef = useRef(false);
   const userEditedBookOrBillRef = useRef(false);
   const userEditedSabqaRef = useRef(false);
+  const baselineObjRef = useRef(null);
+  const [, setBaselineTick] = useState(0);
+  const justSavedRef = useRef(false);
+
+  const currentFormStateObj = useMemo(() => {
+    const stripRowKey = (arr) =>
+      (Array.isArray(arr) ? arr : []).map(({ _rowKey, ...rest }) => rest);
+    return {
+      billNo: Number(billNo || 0),
+      bookNo: Number(bookNo || 1),
+      billDate: String(billDate || ''),
+      sabqaInput: String(sabqaInput || ''),
+      prevBillNo: String(prevBillNo || ''),
+      prevBillAmount: Number(prevBillAmount || 0),
+      katotiTitle: String(katotiTitle || ''),
+      katotiAmount: Number(katotiAmount || 0),
+      notes: String(notes || ''),
+      lots: stripRowKey(lots),
+      paymentsList: stripRowKey(paymentsList),
+      postBillSettlements: stripRowKey(postBillSettlements),
+    };
+  }, [
+    billNo,
+    bookNo,
+    billDate,
+    sabqaInput,
+    prevBillNo,
+    prevBillAmount,
+    katotiTitle,
+    katotiAmount,
+    notes,
+    lots,
+    paymentsList,
+    postBillSettlements,
+  ]);
+
+  if (baselineObjRef.current === null) {
+    baselineObjRef.current = currentFormStateObj;
+  }
+
+  const hasUnsavedChanges =
+    !saving &&
+    !justSavedRef.current &&
+    baselineObjRef.current !== null &&
+    JSON.stringify(currentFormStateObj) !== JSON.stringify(baselineObjRef.current);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return undefined;
+    const handleBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  const confirmBeforeClose = async () => {
+    if (saving) return false;
+    if (!hasUnsavedChanges) return true;
+    const res = await Swal.fire({
+      icon: 'warning',
+      title: 'Unsaved Bill Changes',
+      text: 'Aapne bill mein tabdeeli ki hai jo abhi save nahi hui. Kya aap waqai band karna chahte hain?',
+      showCancelButton: true,
+      confirmButtonText: 'Haan, band karein',
+      cancelButtonText: 'Wapas jayein',
+      confirmButtonColor: '#dc2626',
+    });
+    return Boolean(res.isConfirmed);
+  };
+
+  const handleRequestClose = async () => {
+    const allowed = await confirmBeforeClose();
+    if (allowed) onClose?.();
+  };
+
+  const handleWorkspaceSwitchSelect = async (nextOwnerId) => {
+    if (!onSwitchWorkspace || String(nextOwnerId || '') === String(ownerId || '')) return;
+    const allowed = await confirmBeforeClose();
+    if (allowed) onSwitchWorkspace(nextOwnerId);
+  };
+
+  const liveAuditLog = useMemo(() => {
+    if (!isEditing) return [];
+    const targetId = String(existingBill?.id || existingBill?._id || '').trim();
+    if (targetId && Array.isArray(reportingOwnerBills)) {
+      const liveMatch = reportingOwnerBills.find(
+        (b) => String(b?.id || b?._id || '') === targetId
+      );
+      if (Array.isArray(liveMatch?.auditLog) && liveMatch.auditLog.length > 0) {
+        return liveMatch.auditLog;
+      }
+    }
+    return Array.isArray(existingBill?.auditLog) ? existingBill.auditLog : [];
+  }, [isEditing, existingBill, reportingOwnerBills]);
 
   useEffect(() => {
     if (!initialFocusPostBill || !canUsePostBillSettlement || activeTab !== 'form') return;
@@ -494,19 +456,34 @@ export default function OwnerBillModal({
 
         if (isEditing) return;
 
+        const baselinePatch = {};
         if (!userEditedBookOrBillRef.current) {
-          if (next.nextBookNo) setBookNo(next.nextBookNo);
-          if (next.nextBillNo) setBillNo(next.nextBillNo);
+          if (next.nextBookNo) {
+            setBookNo(next.nextBookNo);
+            baselinePatch.bookNo = Number(next.nextBookNo || 1);
+          }
+          if (next.nextBillNo) {
+            setBillNo(next.nextBillNo);
+            baselinePatch.billNo = Number(next.nextBillNo || 0);
+          }
         }
         if (!userEditedSabqaRef.current) {
           const finalizedList = (res?.bills || []).filter((b) => b.status !== 'draft');
           if (finalizedList.length > 0) {
             if (next.lastSabqaBaqaya !== undefined) {
-              setSabqaInput(String(Number(next.lastSabqaBaqaya || 0)));
+              const nextSabqaStr = String(Number(next.lastSabqaBaqaya || 0));
+              setSabqaInput(nextSabqaStr);
+              baselinePatch.sabqaInput = nextSabqaStr;
             }
           } else if (Number.isFinite(Number(initialPreviousBalance)) && Number(initialPreviousBalance) !== 0) {
-            setSabqaInput(String(Number(initialPreviousBalance)));
+            const initSabqaStr = String(Number(initialPreviousBalance));
+            setSabqaInput(initSabqaStr);
+            baselinePatch.sabqaInput = initSabqaStr;
           }
+        }
+        if (Object.keys(baselinePatch).length > 0 && baselineObjRef.current) {
+          baselineObjRef.current = { ...baselineObjRef.current, ...baselinePatch };
+          setBaselineTick((t) => t + 1);
         }
         if (next.lastBillMeta && Number(next.lastBillMeta.totalPostBillSettled || 0) > 0) {
           const m = next.lastBillMeta;
@@ -1133,6 +1110,7 @@ export default function OwnerBillModal({
         timer: 3400,
       });
 
+      justSavedRef.current = true;
       onRefreshPayments?.();
       onSaved?.(savedResult || { ...payload, billNo, bookNo });
       onClose();
@@ -2406,7 +2384,9 @@ export default function OwnerBillModal({
               <select
                 className="form-select hide-print"
                 value={String(ownerId || '')}
-                onChange={(e) => onSwitchWorkspace(e.target.value)}
+                onChange={(e) => {
+                  void handleWorkspaceSwitchSelect(e.target.value);
+                }}
                 title="Switch Workspace / Business Owner"
                 style={{
                   width: 'auto',
@@ -2495,6 +2475,7 @@ export default function OwnerBillModal({
           </div>
         </div>
       }
+      beforeClose={confirmBeforeClose}
       onClose={onClose}
     >
       {activeTab === 'form' ? (
@@ -3681,6 +3662,11 @@ export default function OwnerBillModal({
             </div>
           </div>
 
+          {/* Audit History Panel (B5 — Admin only, hidden on print) */}
+          {isEditing && liveAuditLog.length > 0 && (
+            <OwnerBillAuditSection auditLog={liveAuditLog} />
+          )}
+
           {/* Form Actions */}
           <div
             className="owner-bill-bottom-actions"
@@ -3730,7 +3716,7 @@ export default function OwnerBillModal({
               </button>
             </div>
             <div style={{ display: 'flex', gap: 10 }} className="owner-bill-primary-actions">
-              <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving} style={{ fontWeight: 600 }}>
+              <button type="button" className="btn btn-secondary" onClick={handleRequestClose} disabled={saving} style={{ fontWeight: 600 }}>
                 Cancel
               </button>
               <button
@@ -4303,6 +4289,9 @@ export default function OwnerBillModal({
             )}
           </div>
           </div>
+          {isEditing && liveAuditLog.length > 0 && (
+            <OwnerBillAuditSection auditLog={liveAuditLog} />
+          )}
         </div>
       )}
 
@@ -4361,297 +4350,6 @@ export default function OwnerBillModal({
           }
         />
       )}
-    </Modal>
-  );
-}
-
-/**
- * Clean & Simple Lot Picker Modal
- * Lets user select up to standard 12 lots (Standard physical bill book size)
- */
-function LotPickerModal({
-  availableLots,
-  currentlySelectedLotIds,
-  existingBillId = '',
-  manualLotsCount = 0,
-  currentBillNo = 1,
-  onClose,
-  onConfirm,
-}) {
-  const [selectedIds, setSelectedIds] = useState(new Set(currentlySelectedLotIds));
-  const [search, setSearch] = useState('');
-  const [kindFilter, setKindFilter] = useState('all');
-  const [showDirectCompleted, setShowDirectCompleted] = useState(false);
-  const maxSelectable = Math.max(0, STANDARD_BILL_LOTS_LIMIT - Number(manualLotsCount || 0));
-
-  const directCompletedCount = useMemo(
-    () => (availableLots || []).filter((l) => l._isDirectCompletedUnbilled).length,
-    [availableLots]
-  );
-
-  const unbilledLots = useMemo(() => {
-    const selectedSet = new Set(currentlySelectedLotIds || []);
-    return (availableLots || []).filter((l) => {
-      const id = String(l.id || l._id);
-      if (selectedSet.has(id)) return true;
-      if (existingBillId && String(l.ownerBillId || '') === String(existingBillId)) return true;
-      if (l._isDirectCompletedUnbilled) return showDirectCompleted;
-      const isReceivedBack = l.status === 'received back' || !l.status;
-      return isReceivedBack && !l.ownerBillId && !l.billedInBillNo;
-    });
-  }, [availableLots, currentlySelectedLotIds, existingBillId, showDirectCompleted]);
-
-  const filtered = useMemo(() => {
-    let list = unbilledLots;
-    if (kindFilter === 'dupatta') {
-      list = list.filter((l) => l.suitComponent === 'dupatta');
-    } else if (kindFilter === 'main') {
-      list = list.filter((l) => l.suitComponent !== 'dupatta');
-    }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      list = list.filter((l) =>
-        String(l.lotNumber || l.lotNo || '').toLowerCase().includes(q) ||
-        String(l.designNo || '').toLowerCase().includes(q)
-      );
-    }
-    return pairLinkedLots(list);
-  }, [unbilledLots, search, kindFilter]);
-
-  const toggle = (id) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        if (next.size >= maxSelectable) {
-          Swal.fire({
-            toast: true,
-            position: 'top-end',
-            icon: 'info',
-            title: `Standard Bill Capacity: Maximum ${STANDARD_BILL_LOTS_LIMIT} lots!`,
-            text:
-              manualLotsCount > 0
-                ? `${manualLotsCount} manual row pehle se add hai, is liye ${maxSelectable} inventory lots select ho sakti hain.`
-                : `Ek standard physical bill par ${STANDARD_BILL_LOTS_LIMIT} lots aati hain. Baqi lots ka agla bill banayein.`,
-            timer: 3200,
-            showConfirmButton: false,
-          });
-          return prev;
-        }
-        next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const selectFirstBatch = () => {
-    const first = filtered.slice(0, maxSelectable).map((l) => String(l.id || l._id));
-    setSelectedIds(new Set(first));
-  };
-
-  const selectNextBatch = () => {
-    const next = filtered.slice(maxSelectable, maxSelectable * 2).map((l) => String(l.id || l._id));
-    setSelectedIds(new Set(next));
-  };
-
-  const clearAll = () => setSelectedIds(new Set());
-
-  const handleApply = () => {
-    const chosen = availableLots.filter((l) => selectedIds.has(String(l.id || l._id)));
-    onConfirm(chosen);
-  };
-
-  return (
-    <Modal title={`📦 Select Lots from Inventory (Standard Bill: ${STANDARD_BILL_LOTS_LIMIT} Lots)`} onClose={onClose}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {unbilledLots.length > STANDARD_BILL_LOTS_LIMIT && (
-          <div
-            style={{
-              background: 'rgba(59, 130, 246, 0.1)',
-              border: '1px solid rgba(59, 130, 246, 0.25)',
-              borderRadius: 8,
-              padding: '7px 12px',
-              fontSize: 12,
-              color: 'var(--primary, #1d4ed8)',
-              lineHeight: 1.4,
-            }}
-          >
-            ℹ️ <strong>Standard Bill Book Size ({STANDARD_BILL_LOTS_LIMIT} Lots/Page):</strong> Total {unbilledLots.length} billable lots hain. Pehle {STANDARD_BILL_LOTS_LIMIT} lots ka Bill #{currentBillNo || 1} banayein, baqi lots agle bill mein jayeingi.
-          </div>
-        )}
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <input
-            type="text"
-            placeholder="Search Lot# ya Design#..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="form-input"
-            style={{ flex: 1, minWidth: 160, padding: '6px 10px', fontSize: 13 }}
-          />
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={selectFirstBatch}
-              style={{ fontWeight: 700, color: 'var(--primary, #1d4ed8)', borderColor: 'var(--border)' }}
-            >
-              ⚡ Pehle {maxSelectable} Lots (Bill #{currentBillNo || 1})
-            </button>
-            {filtered.length > maxSelectable && maxSelectable > 0 && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                onClick={selectNextBatch}
-                style={{ fontWeight: 700, color: 'var(--purple, #7c3aed)', borderColor: 'var(--border)' }}
-              >
-                ⚡ Agle Lots (Lots {maxSelectable + 1}-{Math.min(maxSelectable * 2, filtered.length)})
-              </button>
-            )}
-            <button type="button" className="btn btn-secondary btn-xs" onClick={clearAll}>
-              Clear
-            </button>
-          </div>
-        </div>
-
-        <div className="lot-status-chips hide-scrollbar" style={{ padding: '2px 0' }}>
-          {[
-            { value: 'all', label: `All (${unbilledLots.length})` },
-            { value: 'main', label: `Main / Single (${unbilledLots.filter((x) => x.suitComponent !== 'dupatta').length})` },
-            { value: 'dupatta', label: `Dupatta (${unbilledLots.filter((x) => x.suitComponent === 'dupatta').length})` },
-          ].map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              className={`lot-status-chip lot-tone--all${kindFilter === opt.value ? ' is-active' : ''}`}
-              onClick={() => setKindFilter(opt.value)}
-            >
-              <span>{opt.label}</span>
-            </button>
-          ))}
-        </div>
-
-        {directCompletedCount > 0 && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: 8,
-              padding: '6px 10px',
-              borderRadius: 8,
-              background: 'var(--body-bg, #f8fafc)',
-              border: '1px solid var(--border)',
-              fontSize: 11.5,
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span>
-              <strong>{directCompletedCount}</strong> direct-completed {directCompletedCount === 1 ? 'lot' : 'lots'} baghair Bill# ke maujood hain.
-            </span>
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={() => setShowDirectCompleted((v) => !v)}
-              style={{ fontWeight: 700 }}
-            >
-              {showDirectCompleted ? 'Hide Direct-Completed' : `Show Direct-Completed (${directCompletedCount})`}
-            </button>
-          </div>
-        )}
-
-        <div style={{ maxHeight: '340px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8, background: 'var(--card-bg)' }}>
-          {filtered.length === 0 ? (
-            <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-secondary)' }}>
-              Koi lot nahi mili.
-            </div>
-          ) : (
-            filtered.map((l, lIdx) => {
-              const id = String(l.id || l._id);
-              const checked = selectedIds.has(id);
-              const qty = Number(l.suitQuantity || l.pieces || l.quantity || 0);
-              const settledAlready = Number(l._ownerSettledAmount || 0);
-              const amt = resolveCandidateBillableAmount(l);
-              let rate = settledAlready > 0 ? 0 : Number(l.ownerRate || l.rate || 0);
-              if (!rate && qty > 0 && amt > 0) {
-                const rawRate = amt / qty;
-                rate = rawRate % 1 === 0 ? rawRate : Math.round(rawRate * 100) / 100;
-              }
-
-              return (
-                <div
-                  key={id}
-                  onClick={() => toggle(id)}
-                  className={l.suitComponent === 'dupatta' ? 'lot-row-dupatta' : ''}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '8px 12px',
-                    borderBottom: '1px solid var(--border)',
-                    cursor: 'pointer',
-                    background: checked ? 'var(--primary-bg, #eff6ff)' : undefined,
-                    transition: 'background 0.15s ease',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => { }}
-                      style={{ width: 16, height: 16, cursor: 'pointer' }}
-                    />
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span style={{ color: 'var(--text-secondary)', fontSize: 11 }}>#{lIdx + 1}</span>
-                        <span>Lot #{l.lotNumber || l.lotNo || '—'}</span>
-                        <LotKindBadge lot={l} compact />
-                        <span style={{ fontWeight: 400, color: 'var(--text-secondary)' }}>(Design: {l.designNo || '—'})</span>
-                        <span className={`lot-tone-pill lot-tone--${lotStatusTone(l.status || 'received back')}`}>
-                          {adminStatusShortLabel(l.status || 'received back')}
-                        </span>
-                        {l._isDirectCompletedUnbilled && (
-                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.3)' }}>
-                            Direct Complete (No Bill#)
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {qty} pcs {rate > 0 ? `@ Rs ${rate}` : ''} {l.fabric ? `• ${l.fabric}` : ''}
-                        {settledAlready > 0 ? ` • Already billed: Rs ${settledAlready.toLocaleString()}` : ''}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--primary, #1e40af)' }}>
-                    Rs {amt.toLocaleString()}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
-          <span style={{ fontSize: 12.5, fontWeight: 700, color: selectedIds.size === STANDARD_BILL_LOTS_LIMIT ? 'var(--success, #15803d)' : 'var(--text-primary)' }}>
-            Selected: {selectedIds.size} / {STANDARD_BILL_LOTS_LIMIT} Lots {selectedIds.size === STANDARD_BILL_LOTS_LIMIT ? ' (Standard Bill Full)' : ''}
-          </span>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn btn-secondary" onClick={onClose}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleApply}
-              disabled={selectedIds.size === 0}
-            >
-              Bill mein Shamil Karein ({selectedIds.size})
-            </button>
-          </div>
-        </div>
-      </div>
     </Modal>
   );
 }

@@ -25,7 +25,8 @@ import {
 } from '../utils/paymentDisplay';
 import { createOwnerSettledAmountLookup } from '../utils/lotKeyHelpers';
 import { partyFacingLotStatusLabel, lotStatusBadgeKey } from '../utils/partyFacingLabels';
-import { getAdminLedgerOrBusinessBill, getBusinessBillAmount } from '../utils/partyBillPrivacy';
+import { getBusinessBillAmount } from '../utils/partyBillPrivacy';
+import MonthlyProfitMarginCard from '../components/dashboard/MonthlyProfitMarginCard';
 import { normalizeFabric, checkIsCombinedDupatta } from '../utils/ghausiaHelpers';
 import { apiService } from '../services/api';
 import { formatLakhCrore } from '../utils/numberToWords';
@@ -1192,6 +1193,18 @@ export default function Dashboard() {
               </div>
             </div>
           </section>
+
+          {isAdmin && !isParty && (
+            <MonthlyProfitMarginCard
+              lots={scopedLots}
+              partyEdits={reportingPartyEdits}
+              hideAmounts={hideAmounts}
+              workspaceLabel={dateRange === 'all' ? 'All_Workspaces' : dateRange}
+              referenceDate={dateRange === 'custom' && customEnd ? customEnd : ''}
+              startDate={dateRange === 'custom' && customStart ? customStart : ''}
+              isFilteredRange={dateRange !== 'all'}
+            />
+          )}
 
           {!isParty && (
             <div className="dash-grid-2" style={{ marginBottom: 28 }}>

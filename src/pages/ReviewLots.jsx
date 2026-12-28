@@ -48,12 +48,6 @@ function formatReviewSubmittedAt(lot, pe) {
   return label || null;
 }
 
-function partyRevisionPositiveDelta(pe) {
-  const pr = pe?.pendingRevision;
-  if (!pr || !pendingRevisionIsReal(pe)) return 0;
-  return Math.max(0, Number(pr.toAmount) - Number(pr.fromAmount));
-}
-
 /**
  * Only treat explicit stale-status/conflict responses from the server as "Lot already updated"
  * so genuine server/validation errors surface clearly instead of falsely claiming the lot changed.

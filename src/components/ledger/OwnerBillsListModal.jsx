@@ -7,6 +7,7 @@ import { Modal } from '../UI';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
 import { billBelongsToWorkspace, sortOwnerBillsNewestFirst } from '../../utils/ownerBillDefaults';
+import { exportOwnerBillsCsv } from '../../utils/csvExport';
 
 /**
  * OwnerBillsListModal
@@ -177,19 +178,31 @@ export default function OwnerBillsListModal({
           <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
             Total <strong>{bills.length}</strong> bills recorded
           </div>
-          {onCreateNew && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                onClose();
-                onCreateNew();
-              }}
-              style={{ fontWeight: 600, borderRadius: 6 }}
-            >
-              + Create New Bill
-            </button>
-          )}
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {bills.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => exportOwnerBillsCsv(bills, ownerName)}
+                style={{ fontWeight: 600, borderRadius: 6 }}
+              >
+                Export CSV
+              </button>
+            )}
+            {onCreateNew && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  onClose();
+                  onCreateNew();
+                }}
+                style={{ fontWeight: 600, borderRadius: 6 }}
+              >
+                + Create New Bill
+              </button>
+            )}
+          </div>
         </div>
 
         {loading ? (
@@ -255,6 +268,22 @@ export default function OwnerBillsListModal({
                         <span style={{ fontSize: 10.5, color: 'var(--text-muted)', marginLeft: 4 }}>
                           (Bk {b.bookNo})
                         </span>
+                        {Array.isArray(b.auditLog) && b.auditLog.length > 1 && (
+                          <span
+                            title={`Last change: ${b.auditLog[b.auditLog.length - 1]?.summary || 'Edited'}`}
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 700,
+                              marginLeft: 5,
+                              padding: '1px 5px',
+                              borderRadius: 99,
+                              background: 'rgba(37, 99, 235, 0.1)',
+                              color: 'var(--primary, #2563eb)',
+                            }}
+                          >
+                            🕒 {b.auditLog.length}
+                          </span>
+                        )}
                       </td>
                       <td style={{ padding: '10px 8px', whiteSpace: 'nowrap' }}>{formatDisplayDate(b.date)}</td>
                       <td style={{ padding: '10px 8px', fontWeight: 600 }}>{b.lots?.length || 0}</td>
@@ -359,6 +388,22 @@ export default function OwnerBillsListModal({
                       <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>
                         Book {b.bookNo} · {b.lots?.length || 0} lots
                       </span>
+                      {Array.isArray(b.auditLog) && b.auditLog.length > 1 && (
+                        <span
+                          title={`Last change: ${b.auditLog[b.auditLog.length - 1]?.summary || 'Edited'}`}
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            marginLeft: 6,
+                            padding: '1px 5px',
+                            borderRadius: 99,
+                            background: 'rgba(37, 99, 235, 0.1)',
+                            color: 'var(--primary, #2563eb)',
+                          }}
+                        >
+                          🕒 {b.auditLog.length}
+                        </span>
+                      )}
                     </div>
                     <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                       {formatDisplayDate(b.date)}

@@ -5,9 +5,6 @@ import { NoteReadOnlyBox } from '../voice/VoiceNoteControl';
 import { getPartyLedgerBillDisplay } from '../../utils/partyBillPrivacy';
 import { normalizedBusinessOwnerId } from '../../utils/businessWorkspace';
 import { formatDisplayDate } from '../../utils/dateFilters';
-import {
-  partyFacingLedgerDisplayLabel,
-} from '../../utils/partyFacingLabels';
 
 import { partyFacingStatusLabel, adminLotNotDispatched } from '../../utils/ledgerStatusHelpers';
 import { lotStatusTone, lotKind, isPairedWithPrevious } from '../../utils/lotStatusVisuals';

@@ -12,8 +12,8 @@ export default function LedgerFilterBar({
   setWorkspaceFilter,
   partyFilter,
   setPartyFilter,
-  statusFilter,
-  setStatusFilter,
+  statusFilter: _statusFilter,
+  setStatusFilter: _setStatusFilter,
   dateRange,
   setDateRange,
   customStart,
@@ -23,7 +23,7 @@ export default function LedgerFilterBar({
   parties,
   businessOwners,
   isAdmin,
-  isParty,
+  isParty: _isParty,
 }) {
   return (
     <div className="ledger-filter-bar" style={{ marginBottom: 20 }}>
