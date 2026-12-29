@@ -30,6 +30,8 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
   const [processingFile, setProcessingFile] = useState(false);
 
   const fileInputRef = useRef(null);
+  const savingSlipRef = useRef(false);
+  const processingFileRef = useRef(false);
 
   const { user, isAdmin: authIsAdmin, isParty: authIsParty } = useAuth();
   const { updatePayment } = useApp();
@@ -59,8 +61,10 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
         if (item && String(item.type || '').startsWith('image/')) {
           const file = item.getAsFile();
           if (file) {
+            if (processingFileRef.current) return;
             e.preventDefault();
             e.stopPropagation();
+            processingFileRef.current = true;
             setProcessingFile(true);
             try {
               const stored = await fileToFinalizedImage(file);
@@ -68,6 +72,7 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
             } catch (err) {
               Swal.fire({ icon: 'error', title: 'Image error', text: err?.message || 'Could not process image.' });
             } finally {
+              processingFileRef.current = false;
               setProcessingFile(false);
             }
             return;
@@ -87,8 +92,9 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
   const handleFilePicked = async (e) => {
     const file = e.target.files?.[0];
     if (fileInputRef.current) fileInputRef.current.value = '';
-    if (!file) return;
+    if (!file || processingFileRef.current) return;
 
+    processingFileRef.current = true;
     setProcessingFile(true);
     try {
       const stored = await fileToFinalizedImage(file);
@@ -98,6 +104,7 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
     } catch (err) {
       Swal.fire({ icon: 'error', title: 'File error', text: err?.message || 'Could not read file.' });
     } finally {
+      processingFileRef.current = false;
       setProcessingFile(false);
     }
   };
@@ -158,7 +165,8 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
   };
 
   const handleSaveSlip = async (nextSlip) => {
-    if (!payment || !updatePayment) return;
+    if (!payment || !updatePayment || savingSlipRef.current) return;
+    savingSlipRef.current = true;
     setSavingSlip(true);
     try {
       const payId = payment.id ?? payment._id;
@@ -181,6 +189,7 @@ export default function PaymentSlipCell({ payment, lot, partyEdit, isParty = fal
         text: err?.message || 'Please try again.',
       });
     } finally {
+      savingSlipRef.current = false;
       setSavingSlip(false);
     }
   };

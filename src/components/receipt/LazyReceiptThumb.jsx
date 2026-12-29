@@ -29,6 +29,9 @@ export default function LazyReceiptThumb({
   const [checked, setChecked] = useState(false);
   const [inView, setInView] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [instantPreviewUrl, setInstantPreviewUrl] = useState('');
+  const uploadingRef = useRef(false);
+  const instantPreviewUrlRef = useRef('');
   const fetchedForRef = useRef('');
   const lastReceiptVersionRef = useRef(ledgerReceiptsVersion);
   const containerRef = useRef(null);
@@ -38,6 +41,14 @@ export default function LazyReceiptThumb({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (instantPreviewUrlRef.current && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+        try {
+          URL.revokeObjectURL(instantPreviewUrlRef.current);
+        } catch {
+          /* ignore */
+        }
+        instantPreviewUrlRef.current = '';
+      }
     };
   }, []);
 
@@ -225,20 +236,76 @@ export default function LazyReceiptThumb({
           style={{ display: 'none' }}
           onChange={async (e) => {
             const file = e.target.files?.[0];
-            if (!file || uploading) return;
+            if (!file || uploading || uploadingRef.current) return;
             e.target.value = '';
+            uploadingRef.current = true;
             setUploading(true);
+            let tempUrl = '';
+            if (file.type?.startsWith('image/') && typeof URL !== 'undefined' && URL.createObjectURL) {
+              try {
+                tempUrl = URL.createObjectURL(file);
+                instantPreviewUrlRef.current = tempUrl;
+                setInstantPreviewUrl(tempUrl);
+              } catch {
+                tempUrl = '';
+              }
+            }
             try {
               await onUpload(file);
             } finally {
-              if (mountedRef.current) setUploading(false);
+              uploadingRef.current = false;
+              if (tempUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+                try {
+                  URL.revokeObjectURL(tempUrl);
+                } catch {
+                  /* ignore */
+                }
+              }
+              if (instantPreviewUrlRef.current === tempUrl) {
+                instantPreviewUrlRef.current = '';
+              }
+              if (mountedRef.current) {
+                setInstantPreviewUrl('');
+                setUploading(false);
+              }
             }
           }}
         />
         {uploading ? (
-          <>
-            <Loader /> Uploading…
-          </>
+          instantPreviewUrl ? (
+            <span style={{ position: 'relative', display: 'inline-flex', width: size, height: size }}>
+              <img
+                src={instantPreviewUrl}
+                alt="Uploading preview"
+                decoding="async"
+                style={{
+                  width: size,
+                  height: size,
+                  objectFit: 'cover',
+                  borderRadius: 8,
+                  border: '1px solid var(--border)',
+                  opacity: 0.65,
+                }}
+              />
+              <span
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: 'rgba(15, 23, 42, 0.35)',
+                  borderRadius: 8,
+                }}
+              >
+                <Loader />
+              </span>
+            </span>
+          ) : (
+            <>
+              <Loader /> Uploading…
+            </>
+          )
         ) : (
           <>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14"/></svg>

@@ -277,6 +277,7 @@ export default function Payments() {
   });
   const [errors, setErrors] = useState({});
   const [paymentSaving, setPaymentSaving] = useState(false);
+  const paymentSavingRef = useRef(false);
   const [selfPdfBusy, setSelfPdfBusy] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const listTopRef = useRef(null);
@@ -722,7 +723,9 @@ export default function Payments() {
   };
 
   const handleSave = async () => {
+    if (paymentSavingRef.current) return;
     if (!validateForm()) return;
+    paymentSavingRef.current = true;
     setPaymentSaving(true);
     try {
       const targetBiz =
@@ -827,6 +830,7 @@ export default function Payments() {
     } catch (err) {
       paymentToast('error', 'Payment could not be saved. Please try again.');
     } finally {
+      paymentSavingRef.current = false;
       setPaymentSaving(false);
     }
   };

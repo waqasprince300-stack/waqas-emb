@@ -135,6 +135,10 @@ export default function GhausiaCollection() {
   const [lotSaving, setLotSaving] = useState(false);
   const [paymentSaving, setPaymentSaving] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const lotSavingRef = useRef(false);
+  const paymentSavingRef = useRef(false);
+  const deleteLoadingRef = useRef(false);
+  const partyChangeLocksRef = useRef(new Set());
   const [search, setSearch] = useState('');
   const [searchField, setSearchField] = useState('all');
   const debouncedSearch = useDebounce(search, 300);
@@ -541,6 +545,9 @@ export default function GhausiaCollection() {
       return;
     }
 
+    const key = `status:${String(lot?.id || '')}`;
+    if (!lot?.id || partyChangeLocksRef.current.has(key)) return;
+    partyChangeLocksRef.current.add(key);
     setInlineSummaryBusy(true);
     try {
       const today = toLocalYmd();
@@ -588,6 +595,7 @@ export default function GhausiaCollection() {
         console.error(e);
       }
     } finally {
+      partyChangeLocksRef.current.delete(key);
       setInlineSummaryBusy(false);
     }
   };
@@ -1562,6 +1570,7 @@ export default function GhausiaCollection() {
   };
 
   const handleSave = async (form) => {
+    if (lotSavingRef.current) return;
     const { _adminNoteMeta, _dupattaAdminNoteMeta, ...formWithoutMeta } = form;
     const adminNoteMeta = _adminNoteMeta || null;
     const dupattaAdminNoteMeta = _dupattaAdminNoteMeta || null;
@@ -1602,6 +1611,7 @@ export default function GhausiaCollection() {
           .map((l) => normalizeLotNumberKey(l.lotNumber ?? l.lotNo))
       );
 
+      lotSavingRef.current = true;
       setLotSaving(true);
       let created = 0;
       let skipped = 0;
@@ -1694,6 +1704,7 @@ export default function GhausiaCollection() {
         setModal(null);
         setEditing(null);
       } finally {
+        lotSavingRef.current = false;
         setLotSaving(false);
       }
       return;
@@ -1738,6 +1749,7 @@ export default function GhausiaCollection() {
     const { saveBusinessOwnerId: _ignoreSaveOwner, ...lotPayloadForApi } = saveForm;
 
     const today = toLocalYmd();
+    lotSavingRef.current = true;
     setLotSaving(true);
     try {
       if (prev) {
@@ -1861,11 +1873,14 @@ export default function GhausiaCollection() {
     } catch (e) {
       lotSaveErrorToast(messageFromLotSaveError(e));
     } finally {
+      lotSavingRef.current = false;
       setLotSaving(false);
     }
   };
 
   const handleDelete = async () => {
+    if (!deleteTarget || deleteLoadingRef.current) return;
+    deleteLoadingRef.current = true;
     setDeleteLoading(true);
     try {
       await deleteLot(deleteTarget.id, { businessOwnerId: lotBizId(deleteTarget) });
@@ -1878,6 +1893,7 @@ export default function GhausiaCollection() {
         confirmButtonColor: 'var(--danger, #dc2626)',
       });
     } finally {
+      deleteLoadingRef.current = false;
       setDeleteLoading(false);
     }
   };
@@ -1919,6 +1935,8 @@ export default function GhausiaCollection() {
     });
 
     if (formValues) {
+      if (lotSavingRef.current) return;
+      lotSavingRef.current = true;
       setLotSaving(true);
       try {
         await updateLot(editing.id || editing._id, { billAmount: formValues.dupAmt, totalAmount: formValues.dupAmt }, { businessOwnerId: lotBizId(editing) });
@@ -1942,12 +1960,16 @@ export default function GhausiaCollection() {
       } catch (e) {
         Swal.fire('Error', 'Failed to separate bill', 'error');
       } finally {
+        lotSavingRef.current = false;
         setLotSaving(false);
       }
     }
   };
 
   const handlePartyChange = async (lotId, partyId) => {
+    const key = String(lotId || '');
+    if (!key || partyChangeLocksRef.current.has(key)) return;
+    partyChangeLocksRef.current.add(key);
     setInlineSummaryBusy(true);
     try {
       const lot = collectionLots.find((l) => String(l.id) === String(lotId));
@@ -1987,6 +2009,7 @@ export default function GhausiaCollection() {
         text: err?.message || 'Could not update party assignment.',
       });
     } finally {
+      partyChangeLocksRef.current.delete(key);
       setInlineSummaryBusy(false);
     }
   };
@@ -2001,7 +2024,9 @@ export default function GhausiaCollection() {
   };
 
   const handleAddPayment = async () => {
+    if (paymentSavingRef.current) return;
     if (!validatePayForm()) return;
+    paymentSavingRef.current = true;
     setPaymentSaving(true);
     try {
       await addPayment(
@@ -2032,6 +2057,7 @@ export default function GhausiaCollection() {
         text: 'Failed to save payment. Please try again.',
       });
     } finally {
+      paymentSavingRef.current = false;
       setPaymentSaving(false);
     }
   };

@@ -498,6 +498,8 @@ export default function Parties() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [partySaving, setPartySaving] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const partySavingRef = useRef(false);
+  const deletePartyRef = useRef(false);
   const [search, setSearch] = useState('');
   const [searchField, setSearchField] = useState('all');
   const [dateRange, setDateRange] = useState('all');
@@ -781,6 +783,8 @@ export default function Parties() {
   const getLotStats = (partyId) => statsByPartyId.get(String(partyId ?? '')) || EMPTY_LOT_STATS;
 
   const handleSave = async (formData) => {
+    if (partySavingRef.current) return;
+    partySavingRef.current = true;
     setPartySaving(true);
     try {
       const payload = {
@@ -804,17 +808,21 @@ export default function Parties() {
       setModal(null);
       setEditing(null);
     } finally {
+      partySavingRef.current = false;
       setPartySaving(false);
     }
   };
 
   const handleDelete = async () => {
+    if (!deleteTarget || deletePartyRef.current) return;
+    deletePartyRef.current = true;
     setDeleteLoading(true);
     try {
       const pid = deleteTarget.id ?? deleteTarget._id;
       await deleteParty(String(pid));
       setDeleteTarget(null);
     } finally {
+      deletePartyRef.current = false;
       setDeleteLoading(false);
     }
   };

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useApp, useAppStatus } from '../context/AppContext';
 import { apiService } from '../services/api';
 import Swal from 'sweetalert2';
@@ -14,11 +14,13 @@ export default function BroadcastModal({ isOpen, onClose }) {
   const [targetPartyId, setTargetPartyId] = useState('all');
   const [durationHours, setDurationHours] = useState('24');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   if (!isOpen) return null;
 
   const handleStop = async () => {
-    if (!activeAnnouncement) return;
+    if (!activeAnnouncement || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       await apiService.stopBroadcast(activeAnnouncement.id || activeAnnouncement._id);
@@ -35,16 +37,19 @@ export default function BroadcastModal({ isOpen, onClose }) {
     } catch (err) {
       Swal.fire('Error', err.message || 'Failed to stop broadcast', 'error');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleSubmit = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
+    if (submittingRef.current) return;
     if (!title.trim()) {
       return Swal.fire('Error', 'Title is required', 'error');
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const created = await apiService.createBroadcast({
@@ -76,6 +81,7 @@ export default function BroadcastModal({ isOpen, onClose }) {
     } catch (err) {
       Swal.fire('Error', err.message || 'Failed to send broadcast', 'error');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

@@ -5,7 +5,7 @@
 // same-origin relative "/api" when unset.
 const API_BASE_URL = String(
   process.env.REACT_APP_API_BASE_URL ||
-    (process.env.NODE_ENV === 'development' ? 'http://localhost:3001/api' : '')
+  (process.env.NODE_ENV === 'development' ? 'http://localhost:3001/api' : '')
 ).replace(/\/$/, '');
 
 /** Network-level request timeout (ms). Transient failures auto-retry once for safe GET reads. */
@@ -73,11 +73,125 @@ function notifySessionExpired() {
 class ApiService {
   constructor() {
     this.baseURL = API_BASE_URL;
+    this.inFlightGets = new Map();
+    this.mediaBlobCache = new Map();
+  }
+
+  _makeIdempotencyKey() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `idem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  _isCacheableMediaEndpoint(endpoint) {
+    return (
+      /^\/payments\/[0-9a-fA-F]{24}$/.test(endpoint) ||
+      (/^\/partyEdits\/lot\/[0-9a-fA-F]{24}\?/.test(endpoint) &&
+        /include(Receipts|LotImages|VoiceNotes)=1/.test(endpoint))
+    );
+  }
+
+  _invalidateMediaBlobCacheForEndpoint(endpoint) {
+    if (!this.mediaBlobCache.size) return;
+    if (endpoint.startsWith('/partyEdits') || endpoint.startsWith('/ghausiaLots')) {
+      const lotMatch = /\/(?:lot|ghausiaLots)\/([0-9a-fA-F]{24})/.exec(endpoint);
+      if (lotMatch) {
+        const lid = lotMatch[1];
+        for (const k of this.mediaBlobCache.keys()) {
+          if (k.includes(lid)) this.mediaBlobCache.delete(k);
+        }
+      } else {
+        this.mediaBlobCache.clear();
+      }
+    } else if (endpoint.startsWith('/payments')) {
+      const payMatch = /\/payments\/([0-9a-fA-F]{24})/.exec(endpoint);
+      if (payMatch) {
+        const pid = payMatch[1];
+        for (const k of this.mediaBlobCache.keys()) {
+          if (k.includes(pid)) this.mediaBlobCache.delete(k);
+        }
+      }
+    }
+  }
+
+  invalidateMediaCacheById(entityId) {
+    const id = String(entityId || '').trim();
+    if (!id || !this.mediaBlobCache.size) return;
+    for (const k of this.mediaBlobCache.keys()) {
+      if (k.includes(id)) this.mediaBlobCache.delete(k);
+    }
+  }
+
+  clearMediaCache() {
+    this.mediaBlobCache.clear();
+    this.inFlightGets.clear();
   }
 
   async request(endpoint, options = {}, meta = {}) {
-    const url = `${this.baseURL}${endpoint}`;
     const method = String(options.method || 'GET').toUpperCase();
+    const isGet = method === 'GET';
+    const tokenSnap = readAuthToken() || '';
+    const bizSnap =
+      meta.skipBusinessOwnerHeader === true
+        ? ''
+        : meta.businessOwnerId != null && String(meta.businessOwnerId).trim() !== ''
+          ? String(meta.businessOwnerId).trim()
+          : readBusinessOwnerId() || '';
+    const dedupeKey = isGet ? `${tokenSnap.slice(-16)}|${bizSnap}|${endpoint}` : '';
+
+    // 1. Instant 0ms session LRU hit for heavy lazy-loaded receipts, lot pictures & voice notes
+    if (isGet && !meta.bypassCache && this._isCacheableMediaEndpoint(endpoint)) {
+      const hit = this.mediaBlobCache.get(dedupeKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        return hit.data;
+      }
+      if (hit) this.mediaBlobCache.delete(dedupeKey);
+    }
+
+    // 2. Coalesce identical concurrent GET requests so slow 3G connections never download duplicates
+    if (isGet && !options.signal && !meta.noDedupe) {
+      const existingFlight = this.inFlightGets.get(dedupeKey);
+      if (existingFlight) {
+        return existingFlight;
+      }
+    }
+
+    if (!isGet) {
+      this._invalidateMediaBlobCacheForEndpoint(endpoint);
+    }
+
+    const idempotencyKey = !isGet
+      ? String(meta.idempotencyKey || this._makeIdempotencyKey())
+      : '';
+
+    const execPromise = this._executeRequest(endpoint, options, meta, method, idempotencyKey);
+
+    if (isGet && dedupeKey && !options.signal && !meta.noDedupe) {
+      this.inFlightGets.set(dedupeKey, execPromise);
+      execPromise.finally(() => {
+        if (this.inFlightGets.get(dedupeKey) === execPromise) {
+          this.inFlightGets.delete(dedupeKey);
+        }
+      }).catch(() => { });
+    }
+
+    const data = await execPromise;
+    if (isGet && data && this._isCacheableMediaEndpoint(endpoint)) {
+      if (this.mediaBlobCache.size >= 50) {
+        const oldest = this.mediaBlobCache.keys().next().value;
+        if (oldest !== undefined) this.mediaBlobCache.delete(oldest);
+      }
+      this.mediaBlobCache.set(dedupeKey, {
+        data,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+    }
+    return data;
+  }
+
+  async _executeRequest(endpoint, options = {}, meta = {}, method = 'GET', idempotencyKey = '') {
+    const url = `${this.baseURL}${endpoint}`;
     // Only safe, idempotent reads are auto-retried — never re-send POST/PUT/PATCH writes.
     const isIdempotent = method === 'GET' || method === 'HEAD';
     const maxAttempts = isIdempotent ? 2 : 1;
@@ -97,6 +211,7 @@ class ApiService {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(headerBiz ? { 'x-business-owner-id': headerBiz } : {}),
+        ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {}),
         ...(options.headers || {}),
       };
 
@@ -444,7 +559,7 @@ class ApiService {
 
   async savePersonalKhata(payload) {
     return this.request(
-      '/personal-khata',
+      '/personal-khata?ackOnly=1',
       {
         method: 'PUT',
         body: JSON.stringify(payload ?? {}),

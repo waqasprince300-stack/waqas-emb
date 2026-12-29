@@ -80,6 +80,7 @@ export default function ImageUploader({
 }) {
   const inputRef = useRef(null);
   const rootRef = useRef(null);
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState('');
@@ -91,6 +92,7 @@ export default function ImageUploader({
 
   const addFiles = useCallback(
     async (files, { replace = false } = {}) => {
+      if (busyRef.current) return;
       const list = Array.from(files || []).filter(Boolean);
       if (!list.length || disabled) return;
       const base = replace && max === 1 ? [] : images;
@@ -98,21 +100,33 @@ export default function ImageUploader({
       const room = Math.max(0, max - base.length);
       const chosen = list.slice(0, room);
       if (!chosen.length) return;
+      busyRef.current = true;
       setError('');
       setBusy(true);
       setProgress({ done: 0, total: chosen.length });
       try {
-        const finalized = [];
-        for (let i = 0; i < chosen.length; i += 1) {
-          // eslint-disable-next-line no-await-in-loop
-          const stored = await fileToFinalizedImage(chosen[i]);
-          if (stored) finalized.push(stored);
-          setProgress({ done: i + 1, total: chosen.length });
-        }
+        const results = new Array(chosen.length).fill('');
+        let completed = 0;
+        let cursor = 0;
+        const workerCount = Math.min(2, chosen.length);
+        const runWorker = async () => {
+          while (cursor < chosen.length) {
+            const idx = cursor;
+            cursor += 1;
+            // eslint-disable-next-line no-await-in-loop
+            const stored = await fileToFinalizedImage(chosen[idx]);
+            results[idx] = stored || '';
+            completed += 1;
+            setProgress({ done: completed, total: chosen.length });
+          }
+        };
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        const finalized = results.filter(Boolean);
         if (finalized.length) onChange([...base, ...finalized]);
       } catch (err) {
         setError(err?.message || 'Could not add this picture.');
       } finally {
+        busyRef.current = false;
         setBusy(false);
         setProgress(null);
       }
@@ -147,9 +161,8 @@ export default function ImageUploader({
   );
 
   const handlePasteButton = async () => {
-    if (!canPaste || busy) return;
+    if (!canPaste || busy || busyRef.current) return;
     setError('');
-    setBusy(true);
     try {
       const files = await filesFromClipboardApi();
       await addFiles(files, { replace: max === 1 && images.length >= 1 });
@@ -160,8 +173,6 @@ export default function ImageUploader({
       } else {
         setError(err?.message || 'Could not paste from clipboard.');
       }
-    } finally {
-      setBusy(false);
     }
   };
 

@@ -46,6 +46,8 @@ export default function OwnerBillsListModal({
   const [bills, setBills] = useState(contextBills);
   const [loading, setLoading] = useState(() => contextBills.length === 0);
   const [deletingId, setDeletingId] = useState(null);
+  const deletingRef = useRef(false);
+  const loadSeqRef = useRef(0);
   const contextBillsCountRef = useRef(contextBills.length);
   contextBillsCountRef.current = contextBills.length;
 
@@ -56,18 +58,22 @@ export default function OwnerBillsListModal({
   }, [contextBills]);
 
   const loadBills = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading((prev) => prev && contextBillsCountRef.current === 0);
     try {
       const res = await apiService.getOwnerBills(ownerId);
+      if (seq !== loadSeqRef.current) return;
       const fetched = res?.bills || [];
       setBills(fetched);
       if (Array.isArray(res?.bills)) {
         replaceWorkspaceOwnerBills?.(ownerId, fetched);
       }
     } catch (err) {
-      console.warn('Could not load owner bills:', err.message);
+      if (seq === loadSeqRef.current) {
+        console.warn('Could not load owner bills:', err.message);
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [ownerId, replaceWorkspaceOwnerBills]);
 
@@ -77,7 +83,7 @@ export default function OwnerBillsListModal({
 
   const handleDelete = async (b) => {
     const billId = String(b?.id || b?._id || '');
-    if (deletingId || !billId) return;
+    if (deletingId || deletingRef.current || !billId) return;
     const hasNewerBills = bills.some(
       (other) =>
         Number(other.bookNo || 1) > Number(b.bookNo || 1) ||
@@ -97,6 +103,8 @@ export default function OwnerBillsListModal({
     });
 
     if (res.isConfirmed) {
+      if (deletingRef.current) return;
+      deletingRef.current = true;
       setDeletingId(billId);
       try {
         const delRes = await apiService.deleteOwnerBill(billId, ownerId);
@@ -123,6 +131,7 @@ export default function OwnerBillsListModal({
           text: err?.message || 'Please try again.',
         });
       } finally {
+        deletingRef.current = false;
         setDeletingId(null);
       }
     }

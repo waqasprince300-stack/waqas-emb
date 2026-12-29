@@ -260,10 +260,13 @@ export function AuthProvider({ children }) {
     }
 
     disconnectRealtime();
+    apiService.clearMediaCache?.();
     localStorage.removeItem(SESSION_KEY);
     try {
       localStorage.removeItem(BUSINESS_OWNER_STORAGE_KEY);
       localStorage.removeItem(WORKSPACE_VIEW_ALL_STORAGE_KEY);
+      sessionStorage.removeItem('sa_approvals_cache_v1');
+      sessionStorage.removeItem('admin_user_approvals_cache_v1');
     } catch {
       /* ignore */
     }

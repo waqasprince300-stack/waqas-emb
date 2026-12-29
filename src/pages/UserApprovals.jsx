@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import apiService from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
 import LoaderDashboard from '../components/LoaderDashboard';
 import DeletePartyLoginModal from '../components/DeletePartyLoginModal';
@@ -28,11 +29,30 @@ function normalizedPartyIdFromUser(user) {
   return normalizePartyIdRef(user?.partyId);
 }
 
+const USER_APPROVALS_CACHE_KEY = 'admin_user_approvals_cache_v1';
+
+function readUsersCache(uid) {
+  if (!uid) return null;
+  try {
+    const raw = sessionStorage.getItem(USER_APPROVALS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.uid === uid && Array.isArray(parsed?.users) ? parsed.users : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function UserApprovals() {
+  const { user: authUser } = useAuth();
+  const currentUid = String(authUser?.id || authUser?._id || '');
   const { parties } = useApp();
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const cachedInitialUsers = useMemo(() => readUsersCache(currentUid), [currentUid]);
+  const [users, setUsers] = useState(() => cachedInitialUsers || []);
+  const [loading, setLoading] = useState(() => !cachedInitialUsers);
   const [savingId, setSavingId] = useState('');
+  const savingActionRef = useRef(false);
+  const loadSeqRef = useRef(0);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const PAGE_SIZE = 15;
@@ -44,22 +64,36 @@ export default function UserApprovals() {
   const [deleteModalError, setDeleteModalError] = useState('');
   const [approvalForms, setApprovalForms] = useState({});
 
-  const loadUsers = async () => {
-    setLoading(true);
+  const loadUsers = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    if (!readUsersCache(currentUid)) setLoading(true);
     setError('');
     try {
       const remoteUsers = await apiService.getUsers();
-      setUsers(Array.isArray(remoteUsers) ? remoteUsers : []);
+      if (seq !== loadSeqRef.current) return;
+      const list = Array.isArray(remoteUsers) ? remoteUsers : [];
+      setUsers(list);
+      if (currentUid) {
+        try {
+          sessionStorage.setItem(
+            USER_APPROVALS_CACHE_KEY,
+            JSON.stringify({ uid: currentUid, users: list })
+          );
+        } catch {
+          /* ignore */
+        }
+      }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err.message || 'Unable to load users');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
-  };
+  }, [currentUid]);
 
   useEffect(() => {
-    loadUsers();
-  }, []);
+    void loadUsers();
+  }, [loadUsers]);
 
   const setFormValue = (userId, key, value) => {
     setApprovalForms((prev) => ({
@@ -73,6 +107,7 @@ export default function UserApprovals() {
   };
 
   const approveUser = async (user) => {
+    if (savingActionRef.current) return;
     const id = getUserId(user);
     const merged = approvalForms[id] || { partyId: normalizedPartyIdFromUser(user) };
     const partyId = normalizePartyIdRef(merged.partyId).trim();
@@ -82,6 +117,7 @@ export default function UserApprovals() {
       return;
     }
 
+    savingActionRef.current = true;
     setSavingId(id);
     setError('');
     try {
@@ -90,12 +126,15 @@ export default function UserApprovals() {
     } catch (err) {
       setError(err.message || 'Unable to approve user');
     } finally {
+      savingActionRef.current = false;
       setSavingId('');
     }
   };
 
   const rejectUser = async (user) => {
+    if (savingActionRef.current) return;
     const id = getUserId(user);
+    savingActionRef.current = true;
     setSavingId(id);
     setError('');
     try {
@@ -104,12 +143,15 @@ export default function UserApprovals() {
     } catch (err) {
       setError(err.message || 'Unable to reject user');
     } finally {
+      savingActionRef.current = false;
       setSavingId('');
     }
   };
 
   const disableUser = async (user) => {
+    if (savingActionRef.current) return;
     const id = getUserId(user);
+    savingActionRef.current = true;
     setSavingId(id);
     setError('');
     try {
@@ -118,12 +160,15 @@ export default function UserApprovals() {
     } catch (err) {
       setError(err.message || 'Unable to disable user');
     } finally {
+      savingActionRef.current = false;
       setSavingId('');
     }
   };
 
   const enableUser = async (user) => {
+    if (savingActionRef.current) return;
     const id = getUserId(user);
+    savingActionRef.current = true;
     setSavingId(id);
     setError('');
     try {
@@ -132,11 +177,13 @@ export default function UserApprovals() {
     } catch (err) {
       setError(err.message || 'Unable to enable user');
     } finally {
+      savingActionRef.current = false;
       setSavingId('');
     }
   };
 
   const saveParty = async (user) => {
+    if (savingActionRef.current) return;
     const id = getUserId(user);
     const merged = approvalForms[id] || { partyId: normalizedPartyIdFromUser(user) };
     const partyId = normalizePartyIdRef(merged.partyId).trim();
@@ -144,6 +191,7 @@ export default function UserApprovals() {
       setError('Select a party first.');
       return;
     }
+    savingActionRef.current = true;
     setSavingId(id);
     setError('');
     try {
@@ -157,12 +205,14 @@ export default function UserApprovals() {
     } catch (err) {
       setError(err.message || 'Unable to change party');
     } finally {
+      savingActionRef.current = false;
       setSavingId('');
     }
   };
 
   const confirmDeleteUser = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || savingActionRef.current) return;
+    savingActionRef.current = true;
     const id = getUserId(deleteTarget);
     setSavingId(id);
     setDeleteModalError('');
@@ -183,6 +233,7 @@ export default function UserApprovals() {
     } catch (err) {
       setDeleteModalError(formatApiError(err, 'Unable to delete party user login'));
     } finally {
+      savingActionRef.current = false;
       setSavingId('');
     }
   };

@@ -505,8 +505,18 @@ export default function PartyLedger() {
   const pageStart = (safeCurrentPage - 1) * PAGE_SIZE;
   const paginatedLots = filtered.slice(pageStart, pageStart + PAGE_SIZE);
 
+  const lotWriteLocksRef = useRef(new Set());
+  const picsReqSeqRef = useRef(0);
+  const picsSavingRef = useRef(false);
+  const revisionSavingRef = useRef(false);
+  const revisionReviewSavingRef = useRef(false);
+  const ledgerSavingRef = useRef(false);
+
   const savePartyLotReceiptFromFile = async (lot, file) => {
-    if (!file) return;
+    if (!file || !lot?.id) return;
+    const lockKey = `receipt:${lot.id}`;
+    if (lotWriteLocksRef.current.has(lockKey)) return;
+    lotWriteLocksRef.current.add(lockKey);
     setBillPicSavingLotId(lot.id);
     try {
       const receipt = await fileToFinalizedImage(file);
@@ -520,11 +530,15 @@ export default function PartyLedger() {
         text: msg,
       });
     } finally {
+      lotWriteLocksRef.current.delete(lockKey);
       setBillPicSavingLotId(null);
     }
   };
 
   const removePartyLotReceipt = async (lot) => {
+    if (!lot?.id) return;
+    const lockKey = `receipt:${lot.id}`;
+    if (lotWriteLocksRef.current.has(lockKey)) return;
     const ok = await Swal.fire({
       icon: 'question',
       title: 'Delete bill photo?',
@@ -533,6 +547,8 @@ export default function PartyLedger() {
       cancelButtonText: 'Cancel',
     });
     if (!ok.isConfirmed) return;
+    if (lotWriteLocksRef.current.has(lockKey)) return;
+    lotWriteLocksRef.current.add(lockKey);
     setBillPicSavingLotId(lot.id);
     try {
       await updatePartyEdit(lot.id, { receipt: '' }, lotWorkspaceOpts(lot));
@@ -543,12 +559,14 @@ export default function PartyLedger() {
         text: e?.message || 'Please try again.',
       });
     } finally {
+      lotWriteLocksRef.current.delete(lockKey);
       setBillPicSavingLotId(null);
     }
   };
 
   /** Open the lot-pictures modal immediately; hydrate pictures in the background (lotImages only). */
   const openLotPictures = async (lot) => {
+    const seq = ++picsReqSeqRef.current;
     setPicsLot(lot);
     const maxPics = lotPicturesMax(lot);
     const pe = ledgerPartyEdits[lot.id] || {};
@@ -561,18 +579,22 @@ export default function PartyLedger() {
         businessOwnerId: normalizedBusinessOwnerId(lot.businessOwnerId) || undefined,
         skipTenantHeader: isParty,
       });
+      if (seq !== picsReqSeqRef.current) return;
       const imgs = Array.isArray(row?.lotImages) ? row.lotImages.filter(Boolean) : [];
       setPicsImages(imgs.slice(0, maxPics));
       patchLotImages?.(lot.id, imgs);
     } catch {
       // No party edit yet (404) or transient error - keep cached / empty.
     } finally {
-      setPicsLoading(false);
+      if (seq === picsReqSeqRef.current) {
+        setPicsLoading(false);
+      }
     }
   };
 
   const saveLotPictures = async () => {
-    if (!picsLot) return;
+    if (!picsLot || picsSavingRef.current) return;
+    picsSavingRef.current = true;
     const maxPics = lotPicturesMax(picsLot);
     const trimmed = picsImages.slice(0, maxPics);
     if (trimmed.length !== picsImages.length) {
@@ -581,6 +603,7 @@ export default function PartyLedger() {
     setPicsSaving(true);
     try {
       await updatePartyEdit(picsLot.id, { lotImages: trimmed }, lotWorkspaceOpts(picsLot));
+      picsReqSeqRef.current += 1;
       setPicsLot(null);
       setPicsImages([]);
       Swal.fire({
@@ -599,13 +622,14 @@ export default function PartyLedger() {
         text: e?.message || 'Please try again with smaller images.',
       });
     } finally {
+      picsSavingRef.current = false;
       setPicsSaving(false);
     }
   };
 
   /** Party: submit a request to the admin to change the agreed bill on a completed lot. */
   const submitRevisionRequest = async () => {
-    if (!revisionRequest) return;
+    if (!revisionRequest || revisionSavingRef.current) return;
     const { lot } = revisionRequest;
     const pe = ledgerPartyEdits[lot.id] || {};
     const current = getPartyLedgerBillNumeric(pe) || 0;
@@ -631,6 +655,7 @@ export default function PartyLedger() {
       });
       return;
     }
+    revisionSavingRef.current = true;
     setRevisionSaving(true);
     try {
       await updatePartyEdit(
@@ -661,13 +686,15 @@ export default function PartyLedger() {
         text: e?.message || 'Please try again.',
       });
     } finally {
+      revisionSavingRef.current = false;
       setRevisionSaving(false);
     }
   };
 
   /** Admin: approve a party's bill-change request and reconcile the owner bill + settlement. */
   const approveRevision = async () => {
-    if (!revisionReview) return;
+    if (!revisionReview || revisionReviewSavingRef.current) return;
+    revisionReviewSavingRef.current = true;
     const { lot } = revisionReview;
     const pe = ledgerPartyEdits[lot.id] || {};
     const req = pe.billRevisionRequest || {};
@@ -788,13 +815,14 @@ export default function PartyLedger() {
         text: e?.message || 'Please try again.',
       });
     } finally {
+      revisionReviewSavingRef.current = false;
       setRevisionReviewSaving(false);
     }
   };
 
   /** Admin: reject a party's bill-change request with a reason. */
   const rejectRevision = async () => {
-    if (!revisionReview) return;
+    if (!revisionReview || revisionReviewSavingRef.current) return;
     const { lot } = revisionReview;
     const pe = ledgerPartyEdits[lot.id] || {};
     const req = pe.billRevisionRequest || {};
@@ -807,6 +835,7 @@ export default function PartyLedger() {
       });
       return;
     }
+    revisionReviewSavingRef.current = true;
     setRevisionReviewSaving(true);
     try {
       await updatePartyEdit(
@@ -1155,6 +1184,7 @@ export default function PartyLedger() {
   };
 
   const handleSave = async () => {
+    if (ledgerSavingRef.current) return;
     const lot = ledgerLots.find((l) => l.id === editingId);
     if (!lot) return;
 
@@ -1188,6 +1218,7 @@ export default function PartyLedger() {
         return;
       }
       setLedgerFormErrors({});
+      ledgerSavingRef.current = true;
       setLedgerSaving(true);
       try {
         let receiptToSave;
@@ -1297,6 +1328,7 @@ export default function PartyLedger() {
           text: msg,
         });
       } finally {
+        ledgerSavingRef.current = false;
         setLedgerSaving(false);
       }
       return;
@@ -1315,6 +1347,7 @@ export default function PartyLedger() {
     }
     setLedgerFormErrors({});
 
+    ledgerSavingRef.current = true;
     setLedgerSaving(true);
     try {
       let receiptToSave;
@@ -1605,6 +1638,7 @@ export default function PartyLedger() {
         text: msg,
       });
     } finally {
+      ledgerSavingRef.current = false;
       setLedgerSaving(false);
     }
   };

@@ -360,6 +360,7 @@ export function AppProvider({ children }) {
   const invalidateLotReceipt = useCallback((lotId) => {
     const id = lotId != null ? String(lotId) : '';
     if (!id) return;
+    apiService.invalidateMediaCacheById?.(id);
     const clear = (prev) => {
       const existing = prev[id];
       if (!existing) return prev;
@@ -828,6 +829,9 @@ export function AppProvider({ children }) {
 
       const lotId = payload && payload.lotId != null ? String(payload.lotId) : '';
       if (lotId) pendingLotIds.add(lotId);
+      if (payload?.paymentId != null) {
+        apiService.invalidateMediaCacheById?.(String(payload.paymentId));
+      }
 
       const isOwnWriteEcho =
         Boolean(payload?.actorUserId) &&
@@ -936,6 +940,7 @@ export function AppProvider({ children }) {
     // Sweep any stale pre-fix sessionStorage OwnerBill caches on app startup / auth transitions.
     clearOwnerBillsSessionCache();
     if (!isAuthenticated) {
+      apiService.clearMediaCache?.();
       disconnectRealtime();
     }
   }, [isAuthenticated]);
@@ -1494,7 +1499,16 @@ export function AppProvider({ children }) {
             skipTenantHeader: user?.role === 'party',
           })
         );
-        const imgs = Array.isArray(result.lotImages) ? result.lotImages : undefined;
+        const sentReceipt = Object.prototype.hasOwnProperty.call(data || {}, 'receipt');
+        const sentLotImages = Object.prototype.hasOwnProperty.call(data || {}, 'lotImages');
+        const sentPartyVoice = Object.prototype.hasOwnProperty.call(data || {}, 'partyVoiceNote');
+        const sentAdminVoice = Object.prototype.hasOwnProperty.call(data || {}, 'adminVoiceNote');
+        const uploadedImgs = sentLotImages
+          ? Array.isArray(data.lotImages)
+            ? data.lotImages
+            : []
+          : undefined;
+        const imgs = Array.isArray(result.lotImages) ? result.lotImages : uploadedImgs;
         const lotImagesCount =
           imgs !== undefined
             ? imgs.length
@@ -1507,12 +1521,19 @@ export function AppProvider({ children }) {
           _localWriteAt: Date.now(),
           completeDate: result.completeDate ? normalizeDateString(result.completeDate) : '',
           allotDate: result.allotDate ? normalizeDateString(result.allotDate) : '',
-          hasPartyVoiceNote:
-            typeof result.partyVoiceNote === 'string'
+          hasReceipt: sentReceipt
+            ? Boolean(data.receipt && String(data.receipt).trim() !== '')
+            : typeof result.receipt === 'string'
+              ? result.receipt.trim() !== ''
+              : Boolean(result.hasReceipt),
+          hasPartyVoiceNote: sentPartyVoice
+            ? Boolean(data.partyVoiceNote && String(data.partyVoiceNote).trim() !== '')
+            : typeof result.partyVoiceNote === 'string'
               ? result.partyVoiceNote.trim() !== ''
               : Boolean(result.hasPartyVoiceNote),
-          hasAdminVoiceNote:
-            typeof result.adminVoiceNote === 'string'
+          hasAdminVoiceNote: sentAdminVoice
+            ? Boolean(data.adminVoiceNote && String(data.adminVoiceNote).trim() !== '')
+            : typeof result.adminVoiceNote === 'string'
               ? result.adminVoiceNote.trim() !== ''
               : Boolean(result.hasAdminVoiceNote),
           ...(lotImagesCount !== undefined
@@ -1521,22 +1542,62 @@ export function AppProvider({ children }) {
         };
         const mergeNormalized = (prev) => {
           const existing = prev[lotId] || {};
+          const resolvedHasReceipt = sentReceipt
+            ? Boolean(data.receipt && String(data.receipt).trim() !== '')
+            : typeof result.receipt === 'string'
+              ? result.receipt.trim() !== ''
+              : typeof result.hasReceipt === 'boolean'
+                ? result.hasReceipt
+                : Boolean(existing.hasReceipt);
+          const resolvedHasPartyVoice = sentPartyVoice
+            ? Boolean(data.partyVoiceNote && String(data.partyVoiceNote).trim() !== '')
+            : typeof result.partyVoiceNote === 'string'
+              ? result.partyVoiceNote.trim() !== ''
+              : typeof result.hasPartyVoiceNote === 'boolean'
+                ? result.hasPartyVoiceNote
+                : Boolean(existing.hasPartyVoiceNote);
+          const resolvedHasAdminVoice = sentAdminVoice
+            ? Boolean(data.adminVoiceNote && String(data.adminVoiceNote).trim() !== '')
+            : typeof result.adminVoiceNote === 'string'
+              ? result.adminVoiceNote.trim() !== ''
+              : typeof result.hasAdminVoiceNote === 'boolean'
+                ? result.hasAdminVoiceNote
+                : Boolean(existing.hasAdminVoiceNote);
+          const resolvedImgCount =
+            lotImagesCount !== undefined ? lotImagesCount : existing.lotImagesCount;
           return {
             ...prev,
             [lotId]: {
               ...existing,
               ...normalizedEdit,
-              // Keep already-hydrated blobs if this PATCH/PUT response only touched non-media fields
-              receipt:
-                Object.prototype.hasOwnProperty.call(result, 'receipt')
+              hasReceipt: resolvedHasReceipt,
+              hasPartyVoiceNote: resolvedHasPartyVoice,
+              hasAdminVoiceNote: resolvedHasAdminVoice,
+              ...(resolvedImgCount !== undefined
+                ? {
+                    lotImagesCount: resolvedImgCount,
+                    hasLotImages: Number(resolvedImgCount) > 0,
+                  }
+                : {}),
+              // Preserve uploaded or already-hydrated blobs when write responses omit heavy base64 strings
+              receipt: sentReceipt
+                ? (data.receipt ?? '')
+                : Object.prototype.hasOwnProperty.call(result, 'receipt')
                   ? (result.receipt ?? '')
                   : (existing.receipt ?? ''),
-              partyVoiceNote:
-                Object.prototype.hasOwnProperty.call(result, 'partyVoiceNote')
+              lotImages: sentLotImages
+                ? uploadedImgs
+                : Array.isArray(result.lotImages)
+                  ? result.lotImages
+                  : existing.lotImages,
+              partyVoiceNote: sentPartyVoice
+                ? (data.partyVoiceNote ?? '')
+                : Object.prototype.hasOwnProperty.call(result, 'partyVoiceNote')
                   ? (result.partyVoiceNote ?? '')
                   : (existing.partyVoiceNote ?? ''),
-              adminVoiceNote:
-                Object.prototype.hasOwnProperty.call(result, 'adminVoiceNote')
+              adminVoiceNote: sentAdminVoice
+                ? (data.adminVoiceNote ?? '')
+                : Object.prototype.hasOwnProperty.call(result, 'adminVoiceNote')
                   ? (result.adminVoiceNote ?? '')
                   : (existing.adminVoiceNote ?? ''),
             },

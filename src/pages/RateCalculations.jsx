@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 
 import Swal from 'sweetalert2';
 
@@ -64,6 +64,7 @@ export default function StitchCalculator() {
   const [searchTerm, setSearchTerm] = useState('');
 
   const [loading, setLoading] = useState(false);
+  const designBusyRef = useRef(false);
 
   const allParts = useMemo(() => buildStitchPartsList(customParts), [customParts]);
 
@@ -181,6 +182,7 @@ export default function StitchCalculator() {
   }, []);
 
   const handleSaveDesign = async () => {
+    if (designBusyRef.current) return;
     if (!designNumber.trim()) {
       Swal.fire({ icon: 'warning', title: 'Required', text: 'Please enter a design number.' });
 
@@ -193,6 +195,7 @@ export default function StitchCalculator() {
       return;
     }
 
+    designBusyRef.current = true;
     setLoading(true);
 
     try {
@@ -248,6 +251,7 @@ export default function StitchCalculator() {
         text: 'Failed to save design. Please try again.',
       });
     } finally {
+      designBusyRef.current = false;
       setLoading(false);
     }
   };
@@ -296,8 +300,9 @@ export default function StitchCalculator() {
       confirmButtonText: 'Yes, delete it',
     });
 
-    if (!result.isConfirmed) return;
+    if (!result.isConfirmed || designBusyRef.current) return;
 
+    designBusyRef.current = true;
     try {
       await apiService.deleteSavedDesign(id);
 
@@ -310,6 +315,8 @@ export default function StitchCalculator() {
         title: 'Error',
         text: 'Failed to delete design. Please try again.',
       });
+    } finally {
+      designBusyRef.current = false;
     }
   };
 

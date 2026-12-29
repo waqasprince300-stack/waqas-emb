@@ -191,6 +191,7 @@ export default function ReviewLots() {
 
   /** Deep link: /review-lots?lotId=… → focus that pending lot. */
   const deepLinkScrollTimerRef = useRef(null);
+  const busyActionRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -249,6 +250,7 @@ export default function ReviewLots() {
   };
 
   const handleApprove = async (lot) => {
+    if (busyActionRef.current) return;
     const pe = reportingPartyEdits[lot.id] || {};
     const ownerSettledForLot = hasOwnerReceivedForLot(lot, reportingPayments);
 
@@ -308,6 +310,8 @@ export default function ReviewLots() {
         skipBillable = false; // Go to billable to settle difference
       }
 
+      if (busyActionRef.current) return;
+      busyActionRef.current = true;
       setBusyId(lot.id);
       try {
         await approveLotCompletion(lot.id, {
@@ -332,6 +336,7 @@ export default function ReviewLots() {
           Swal.fire({ icon: 'error', title: 'Could not approve', text: String(e?.message || e || '') });
         }
       } finally {
+        busyActionRef.current = false;
         setBusyId(null);
       }
       return;
@@ -372,6 +377,8 @@ export default function ReviewLots() {
       if (!ok.isConfirmed) return;
     }
 
+    if (busyActionRef.current) return;
+    busyActionRef.current = true;
     setBusyId(lot.id);
     try {
       await approveLotCompletion(lot.id, {
@@ -403,6 +410,7 @@ export default function ReviewLots() {
         });
       }
     } finally {
+      busyActionRef.current = false;
       setBusyId(null);
     }
   };
@@ -413,12 +421,13 @@ export default function ReviewLots() {
   };
 
   const submitReject = async () => {
-    if (!rejectModal) return;
+    if (!rejectModal || busyActionRef.current) return;
     const note = String(rejectReason || '').trim();
     if (!note) {
       Swal.fire({ icon: 'warning', title: 'Enter a rejection message' });
       return;
     }
+    busyActionRef.current = true;
     setBusyId(rejectModal.id);
     try {
       await rejectLotCompletion(rejectModal.id, note, {
@@ -453,6 +462,7 @@ export default function ReviewLots() {
         });
       }
     } finally {
+      busyActionRef.current = false;
       setBusyId(null);
     }
   };

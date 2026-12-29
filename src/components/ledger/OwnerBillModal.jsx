@@ -102,6 +102,8 @@ export default function OwnerBillModal({
   const [showHeaderEditor, setShowHeaderEditor] = useState(false);
   const [headerDraft, setHeaderDraft] = useState(defaultBillHeader);
   const [savingHeader, setSavingHeader] = useState(false);
+  const savingHeaderRef = useRef(false);
+  const savingBillRef = useRef(false);
 
   useEffect(() => {
     setHeaderDraft(defaultBillHeader);
@@ -110,6 +112,8 @@ export default function OwnerBillModal({
   const activeBillHeader = showHeaderEditor ? headerDraft : defaultBillHeader;
 
   const handleSaveBillHeader = async () => {
+    if (savingHeaderRef.current) return;
+    savingHeaderRef.current = true;
     setSavingHeader(true);
     try {
       await updateBillHeader(headerDraft);
@@ -129,6 +133,7 @@ export default function OwnerBillModal({
         text: err?.message || 'Failed to save bill header',
       });
     } finally {
+      savingHeaderRef.current = false;
       setSavingHeader(false);
     }
   };
@@ -927,11 +932,13 @@ export default function OwnerBillModal({
 
   // Save Bill to Server
   const handleSaveBill = async () => {
+    if (savingBillRef.current) return;
     if (!billNo) {
       Swal.fire({ icon: 'warning', title: 'Bill number zaroori hai' });
       return;
     }
 
+    savingBillRef.current = true;
     setSaving(true);
     try {
       const validLots = lots.filter(
@@ -1121,6 +1128,7 @@ export default function OwnerBillModal({
         text: err?.response?.data?.message || err?.message || 'Inputs check karein.',
       });
     } finally {
+      savingBillRef.current = false;
       setSaving(false);
     }
   };

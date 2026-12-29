@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Shield, Users, Ban, CheckCircle2, Trash2, RotateCcw } from 'lucide-react';
 import apiService from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import LoaderDashboard from '../components/LoaderDashboard';
 import DeletePartyLoginModal from '../components/DeletePartyLoginModal';
 import { EmptyState, Modal, PaginationFooter, SearchBar } from '../components/UI';
@@ -12,6 +13,38 @@ import {
 } from '../utils/userStatusBadges';
 
 const PAGE_SIZE = 15;
+const SA_CACHE_KEY = 'sa_approvals_cache_v1';
+
+function readSaCache(uid) {
+  if (!uid) return null;
+  try {
+    const raw = sessionStorage.getItem(SA_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed?.uid === uid &&
+      Array.isArray(parsed?.admins) &&
+      Array.isArray(parsed?.partyUsers)
+    ) {
+      return parsed;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function writeSaCache(uid, admins, partyUsers) {
+  if (!uid) return;
+  try {
+    sessionStorage.setItem(
+      SA_CACHE_KEY,
+      JSON.stringify({ uid, admins, partyUsers, at: Date.now() })
+    );
+  } catch {
+    /* ignore */
+  }
+}
 
 const extractList = (res) => (Array.isArray(res) ? res : res?.data || []);
 
@@ -74,13 +107,18 @@ function OrgStatsPills({ stats = {} }) {
 }
 
 export default function SuperAdminApprovals() {
+  const { user: authUser } = useAuth();
+  const currentUid = String(authUser?.id || authUser?._id || '');
+  const initialCached = useMemo(() => readSaCache(currentUid), [currentUid]);
   const [activeTab, setActiveTab] = useState('admins');
-  const [admins, setAdmins] = useState([]);
-  const [partyUsers, setPartyUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [admins, setAdmins] = useState(() => initialCached?.admins || []);
+  const [partyUsers, setPartyUsers] = useState(() => initialCached?.partyUsers || []);
+  const [loading, setLoading] = useState(() => !initialCached);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState(null);
   const [busyId, setBusyId] = useState('');
+  const busyActionRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -98,21 +136,28 @@ export default function SuperAdminApprovals() {
   const listTopRef = useRef(null);
 
   const loadData = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setLoading(true);
+    const seq = ++loadSeqRef.current;
+    const hasCached = Boolean(readSaCache(currentUid));
+    if (!silent && !hasCached) setLoading(true);
     setError('');
     try {
       const [adminsRes, partyRes] = await Promise.all([
         apiService.getSuperAdminOrganizationAdmins(),
         apiService.getSuperAdminPartyUsers(),
       ]);
-      setAdmins(extractList(adminsRes));
-      setPartyUsers(extractList(partyRes));
+      if (seq !== loadSeqRef.current) return;
+      const nextAdmins = extractList(adminsRes);
+      const nextParties = extractList(partyRes);
+      setAdmins(nextAdmins);
+      setPartyUsers(nextParties);
+      writeSaCache(currentUid, nextAdmins, nextParties);
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError(formatApiError(e, 'Could not load super admin records'));
     } finally {
-      if (!silent) setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, []);
+  }, [currentUid]);
 
   useEffect(() => {
     loadData();
@@ -185,6 +230,8 @@ export default function SuperAdminApprovals() {
   const visibleRows = activeRows.slice(pageStart, pageStart + PAGE_SIZE);
 
   const runDirectAction = async (id, actionFn, successMessage, updateTarget) => {
+    if (busyActionRef.current) return;
+    busyActionRef.current = true;
     setBusyId(id);
     setError('');
     setFeedback(null);
@@ -199,6 +246,7 @@ export default function SuperAdminApprovals() {
     } catch (e) {
       setError(formatApiError(e, 'Action could not be completed'));
     } finally {
+      busyActionRef.current = false;
       setBusyId('');
     }
   };
@@ -247,7 +295,8 @@ export default function SuperAdminApprovals() {
   };
 
   const submitDisable = async () => {
-    if (!disableTarget) return;
+    if (!disableTarget || busyActionRef.current) return;
+    busyActionRef.current = true;
     const { kind, row } = disableTarget;
     setBusyId(row._id);
     setModalError('');
@@ -266,6 +315,7 @@ export default function SuperAdminApprovals() {
     } catch (e) {
       setModalError(formatApiError(e, 'Could not disable account'));
     } finally {
+      busyActionRef.current = false;
       setBusyId('');
     }
   };
@@ -278,7 +328,8 @@ export default function SuperAdminApprovals() {
   };
 
   const submitDeleteAdmin = async () => {
-    if (!deleteAdminTarget) return;
+    if (!deleteAdminTarget || busyActionRef.current) return;
+    busyActionRef.current = true;
     const row = deleteAdminTarget;
     setBusyId(row._id);
     setModalError('');
@@ -308,12 +359,14 @@ export default function SuperAdminApprovals() {
       }
       setModalError(formatApiError(e, 'Could not delete administrator account'));
     } finally {
+      busyActionRef.current = false;
       setBusyId('');
     }
   };
 
   const submitDeletePartyUser = async () => {
-    if (!deletePartyTarget) return;
+    if (!deletePartyTarget || busyActionRef.current) return;
+    busyActionRef.current = true;
     const row = deletePartyTarget;
     setBusyId(row._id);
     setModalError('');
@@ -330,6 +383,7 @@ export default function SuperAdminApprovals() {
     } catch (e) {
       setModalError(formatApiError(e, 'Could not delete party user login'));
     } finally {
+      busyActionRef.current = false;
       setBusyId('');
     }
   };

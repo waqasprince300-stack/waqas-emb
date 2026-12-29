@@ -39,14 +39,18 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
       const payment = await trackWrite(
         apiService.createPayment({ ...p, amount: Number(p.amount) }, businessOwnerId)
       );
-      recentWritesRef.current.recordUpsert(payment);
+      const hasLocalSlip = typeof p?.receipt === 'string' && p.receipt.trim() !== '';
+      const hydrated = hasLocalSlip
+        ? { ...payment, receipt: p.receipt, hasReceipt: true }
+        : payment;
+      recentWritesRef.current.recordUpsert(hydrated);
       if (userRole === 'admin') {
-        setAdminReportingPayments((arr) => [...arr, payment]);
+        setAdminReportingPayments((arr) => [...arr, hydrated]);
       }
       if (userRole === 'party') {
-        setPartyCrossPayments((arr) => [...arr, payment]);
+        setPartyCrossPayments((arr) => [...arr, hydrated]);
       }
-      return payment;
+      return hydrated;
     },
     [trackWrite, userRole]
   );
@@ -58,16 +62,24 @@ export function usePaymentsData({ trackWrite, userRole, activeBusinessOwnerId })
         apiService.updatePayment(id, patch, businessOwnerId)
       );
       const idStr = String(id);
-      recentWritesRef.current.recordUpsert({ ...updated, id: idStr });
+      const sentReceipt = Object.prototype.hasOwnProperty.call(patch || {}, 'receipt');
+      const hydrated = sentReceipt
+        ? {
+            ...updated,
+            receipt: patch.receipt ?? '',
+            hasReceipt: Boolean(patch.receipt && String(patch.receipt).trim() !== ''),
+          }
+        : updated;
+      recentWritesRef.current.recordUpsert({ ...hydrated, id: idStr });
       const applyUpdate = (arr) =>
-        arr.map((x) => (String(x.id || x._id) === idStr ? { ...x, ...updated } : x));
+        arr.map((x) => (String(x.id || x._id) === idStr ? { ...x, ...hydrated } : x));
       if (userRole === 'admin') {
         setAdminReportingPayments(applyUpdate);
       }
       if (userRole === 'party') {
         setPartyCrossPayments(applyUpdate);
       }
-      return updated;
+      return hydrated;
     },
     [trackWrite, userRole]
   );
