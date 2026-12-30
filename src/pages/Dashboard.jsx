@@ -25,7 +25,7 @@ import {
 } from '../utils/paymentDisplay';
 import { createOwnerSettledAmountLookup } from '../utils/lotKeyHelpers';
 import { partyFacingLotStatusLabel, lotStatusBadgeKey } from '../utils/partyFacingLabels';
-import { getBusinessBillAmount } from '../utils/partyBillPrivacy';
+import { getBusinessBillAmount, getAdminLedgerOrBusinessBill } from '../utils/partyBillPrivacy';
 import MonthlyProfitMarginCard from '../components/dashboard/MonthlyProfitMarginCard';
 import { normalizeFabric, checkIsCombinedDupatta } from '../utils/ghausiaHelpers';
 import { apiService } from '../services/api';
@@ -467,14 +467,28 @@ export default function Dashboard() {
     const bump = (key, l) => {
       let entry = statsByPartyKey.get(key);
       if (!entry) {
-        entry = { total: 0, value: 0, completed: 0, pending: 0 };
+        entry = {
+          total: 0,
+          value: 0,
+          completed: 0,
+          pending: 0,
+          completedOwnerValue: 0,
+          completedPartyValue: 0,
+        };
         statsByPartyKey.set(key, entry);
       }
+      const ownerBill = Number(getBusinessBillAmount(l)) || 0;
       entry.total += 1;
-      entry.value += Number(getBusinessBillAmount(l)) || 0;
+      entry.value += ownerBill;
       const st = String(l.status || '').toLowerCase().trim();
-      if (st === 'completed' || st === 'received back') entry.completed += 1;
-      else if (st === 'pending') entry.pending += 1;
+      if (st === 'completed' || st === 'received back') {
+        entry.completed += 1;
+        entry.completedOwnerValue += ownerBill;
+        const pe = reportingPartyEdits?.[l.id] || {};
+        entry.completedPartyValue += Number(getAdminLedgerOrBusinessBill(l, pe)) || 0;
+      } else if (st === 'pending') {
+        entry.pending += 1;
+      }
     };
 
     for (const l of scopedLots) {
@@ -503,12 +517,26 @@ export default function Dashboard() {
         value: (byId?.value || 0) + (byName?.value || 0),
         completed: (byId?.completed || 0) + (byName?.completed || 0),
         pending: (byId?.pending || 0) + (byName?.pending || 0),
+        completedOwnerValue:
+          (byId?.completedOwnerValue || 0) + (byName?.completedOwnerValue || 0),
+        completedPartyValue:
+          (byId?.completedPartyValue || 0) + (byName?.completedPartyValue || 0),
       });
     }
     return out;
-  }, [parties, scopedLots]);
+  }, [parties, scopedLots, reportingPartyEdits]);
 
-  const topParties = useMemo(() => [...partyStats].sort((a, b) => b.value - a.value).slice(0, 3), [partyStats]);
+  const topParties = useMemo(
+    () =>
+      partyStats
+        .filter((p) => p.completed > 0)
+        .sort(
+          (a, b) =>
+            b.completedOwnerValue - a.completedOwnerValue || b.completed - a.completed
+        )
+        .slice(0, 5),
+    [partyStats]
+  );
 
   // Fetch admin party performance insights
   useEffect(() => {
@@ -1123,7 +1151,7 @@ export default function Dashboard() {
                           {topParties.map((p, idx) => (
                             <tr key={p.id}>
                               <td style={{ width: 40, textAlign: 'center' }}>
-                                <div style={{ width: 24, height: 24, borderRadius: '50%', background: idx === 0 ? 'var(--warning-bg, #fef08a)' : idx === 1 ? 'var(--border, #e2e8f0)' : 'var(--warning-bg, #fed7aa)', color: idx === 0 ? 'var(--warning-text, #a16207)' : idx === 1 ? 'var(--text-secondary, #475569)' : 'var(--warning, #9a3412)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, margin: '0 auto' }}>
+                                <div style={{ width: 24, height: 24, borderRadius: '50%', background: idx === 0 ? 'var(--warning-bg, #fef08a)' : idx === 1 ? 'var(--border, #e2e8f0)' : idx === 2 ? 'var(--warning-bg, #fed7aa)' : 'var(--bg-subtle, #f1f5f9)', color: idx === 0 ? 'var(--warning-text, #a16207)' : idx === 1 ? 'var(--text-secondary, #475569)' : idx === 2 ? 'var(--warning, #9a3412)' : 'var(--text-secondary, #475569)', border: idx > 2 ? '1px solid var(--border, #e2e8f0)' : 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, margin: '0 auto' }}>
                                   {idx + 1}
                                 </div>
                               </td>
@@ -1132,8 +1160,13 @@ export default function Dashboard() {
                                 <div style={{ fontSize: 13, fontWeight: 600 }}>{p.completed}</div>
                                 <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Completed</div>
                               </td>
-                              <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--success, #15803d)', minWidth: 120, whiteSpace: 'nowrap' }}>
-                                {hideAmounts ? '****' : `₨${p.value.toLocaleString()}`}
+                              <td style={{ textAlign: 'right', minWidth: 145, whiteSpace: 'nowrap' }}>
+                                <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--success, #15803d)', lineHeight: 1.3 }} title="Completed Owner Bill Revenue">
+                                  {hideAmounts ? '****' : `₨${p.completedOwnerValue.toLocaleString()}`}
+                                </div>
+                                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary, #64748b)', marginTop: 2, lineHeight: 1.25 }} title="Completed Party Ledger Bill">
+                                  Party Bill: {hideAmounts ? '****' : `₨${p.completedPartyValue.toLocaleString()}`}
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -1449,22 +1482,27 @@ export default function Dashboard() {
               <div className="card-body" style={{ padding: 0 }}>
                 {topParties.length > 0 ? (
                   <div style={{ overflowX: 'auto' }}>
-                    <table style={{ margin: 0, minWidth: 400 }}>
+                    <table style={{ margin: 0, width: '100%', minWidth: 300 }}>
                       <tbody>
                         {topParties.map((p, idx) => (
                           <tr key={p.id}>
-                            <td style={{ width: 40, textAlign: 'center' }}>
-                              <div style={{ width: 24, height: 24, borderRadius: '50%', background: idx === 0 ? 'var(--warning-bg, #fef08a)' : idx === 1 ? 'var(--border, #e2e8f0)' : 'var(--warning-bg, #fed7aa)', color: idx === 0 ? 'var(--warning-text, #a16207)' : idx === 1 ? 'var(--text-secondary, #475569)' : 'var(--warning, #9a3412)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, margin: '0 auto' }}>
+                            <td style={{ width: 34, textAlign: 'center', padding: '10px 6px' }}>
+                              <div style={{ width: 24, height: 24, borderRadius: '50%', background: idx === 0 ? 'var(--warning-bg, #fef08a)' : idx === 1 ? 'var(--border, #e2e8f0)' : idx === 2 ? 'var(--warning-bg, #fed7aa)' : 'var(--bg-subtle, #f1f5f9)', color: idx === 0 ? 'var(--warning-text, #a16207)' : idx === 1 ? 'var(--text-secondary, #475569)' : idx === 2 ? 'var(--warning, #9a3412)' : 'var(--text-secondary, #475569)', border: idx > 2 ? '1px solid var(--border, #e2e8f0)' : 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, margin: '0 auto' }}>
                                 {idx + 1}
                               </div>
                             </td>
-                            <td style={{ fontWeight: 600 }}>{p.name}</td>
-                            <td style={{ textAlign: 'center' }}>
+                            <td style={{ fontWeight: 600, fontSize: 13, padding: '10px 6px' }}>{p.name}</td>
+                            <td style={{ textAlign: 'center', padding: '10px 6px', whiteSpace: 'nowrap' }}>
                               <div style={{ fontSize: 13, fontWeight: 600 }}>{p.completed}</div>
-                              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Completed</div>
+                              <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>Completed</div>
                             </td>
-                            <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--success, #15803d)', minWidth: 115, whiteSpace: 'nowrap' }}>
-                              {hideAmounts ? '****' : `₨${p.value.toLocaleString()}`}
+                            <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '10px 12px 10px 6px' }}>
+                              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--success, #15803d)', lineHeight: 1.25 }}>
+                                {hideAmounts ? '****' : `₨${p.completedOwnerValue.toLocaleString()}`}
+                              </div>
+                              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-secondary, #64748b)', marginTop: 2, lineHeight: 1.2 }}>
+                                Party Bill: {hideAmounts ? '****' : `₨${p.completedPartyValue.toLocaleString()}`}
+                              </div>
                             </td>
                           </tr>
                         ))}
