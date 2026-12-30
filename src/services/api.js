@@ -1006,6 +1006,10 @@ class ApiService {
   }
 
   // In-app notifications (lot reject / pending review)
+  async getNotificationsBundle() {
+    return this.request('/notifications/bundle');
+  }
+
   async getNotifications() {
     return this.request('/notifications');
   }

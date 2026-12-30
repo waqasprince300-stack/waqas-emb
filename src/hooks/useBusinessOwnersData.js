@@ -42,7 +42,11 @@ export function useBusinessOwnersData({ invalidateBootstrapCache, workspaceSwitc
       }
       if (workspaceSwitchRef) workspaceSwitchRef.current = true;
       setViewAllWorkspaces(false);
-      localStorage.setItem(BUSINESS_OWNER_KEY, nextId);
+      try {
+        localStorage.setItem(BUSINESS_OWNER_KEY, nextId);
+      } catch {
+        /* ignore storage quota errors */
+      }
       setActiveBusinessOwnerId(nextId);
     },
     [workspaceSwitchRef]

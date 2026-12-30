@@ -22,6 +22,11 @@ import {
 } from '../utils/lotNormalizer';
 import { toLocalYmd } from '../utils/dateFilters';
 import { clearOwnerBillsSessionCache } from '../utils/ownerBillCache';
+import {
+  readBootstrapIdbCache,
+  writeBootstrapIdbCache,
+  clearBootstrapIdbCache,
+} from '../utils/bootstrapIdbCache';
 import { createRecentWriteRegistry } from '../utils/recentWrites';
 import { normalizeOwnerBillRow, billBelongsToWorkspace } from '../utils/ownerBillDefaults';
 
@@ -120,6 +125,7 @@ export function AppProvider({ children }) {
     setNotificationUnreadCount,
     refreshNotifications,
     markNotificationRead,
+    applyRemoteNotificationRead,
     markAllNotificationsRead,
     markNotificationsReadByContext,
     applyLocalNotificationsReadByContext,
@@ -494,6 +500,7 @@ export function AppProvider({ children }) {
       }
       applyScopedFallback(full);
       setBootstrapLoadError(null);
+      void writeBootstrapIdbCache(user?._id || user?.id, user?.role, full);
     } catch (error) {
       if (gen === loadGenerationRef.current) {
         console.warn('Background refresh failed', error);
@@ -514,6 +521,7 @@ export function AppProvider({ children }) {
     setParties,
     reconcileServerParties,
     user?._id,
+    user?.id,
     user?.role,
   ]);
 
@@ -583,6 +591,7 @@ export function AppProvider({ children }) {
     if (prevUserIdRef.current !== currentUid) {
       if (prevUserIdRef.current) {
         clearAllData();
+        void clearBootstrapIdbCache();
       }
       hasLoadedOnceRef.current = false;
       prevUserIdRef.current = currentUid;
@@ -620,6 +629,53 @@ export function AppProvider({ children }) {
       'superset',
     ];
 
+    function applyBootstrapSnapshot(full) {
+      queryClient.setQueryData(fullBootstrapKey, full);
+
+      if (Array.isArray(full?.parties)) {
+        setParties(reconcileServerParties(full.parties.map(normalizeParty)));
+      }
+
+      if (isAdminUser) {
+        const remoteOwners = normalizeOwners(full?.businessOwners);
+        setBusinessOwners(remoteOwners);
+        if (remoteOwners.length === 0) {
+          try {
+            localStorage.removeItem(BUSINESS_OWNER_KEY);
+            localStorage.removeItem(WORKSPACE_VIEW_ALL_KEY);
+          } catch {
+            /* ignore */
+          }
+          setViewAllWorkspaces(false);
+          setActiveBusinessOwnerId('');
+          clearAllData();
+          return false;
+        }
+        const curBizId = String(activeBusinessOwnerIdRef.current || '').trim();
+        const selectedExists = remoteOwners.some(
+          (owner) => String(owner.id || owner._id) === curBizId
+        );
+        const nextOwner = selectedExists
+          ? curBizId
+          : String(remoteOwners[0]?.id || remoteOwners[0]?._id || '');
+        if (nextOwner && nextOwner !== curBizId) {
+          try {
+            localStorage.setItem(BUSINESS_OWNER_KEY, nextOwner);
+          } catch {
+            /* ignore */
+          }
+          setActiveBusinessOwnerId(nextOwner);
+        }
+        applyReporting(full?.reporting);
+      } else {
+        setBusinessOwners(normalizeOwners(full?.businessOwners));
+        applyPartyCross(full?.partyCross);
+      }
+      applyScopedFallback(full);
+      setBootstrapLoadError(null);
+      return true;
+    }
+
     async function loadAppData() {
       const gen = ++loadGenerationRef.current;
       const isFirst = !hasLoadedOnceRef.current;
@@ -634,64 +690,48 @@ export function AppProvider({ children }) {
         setBackgroundRefreshing(true);
       }
 
+      let hydratedFromIdb = false;
+      let networkResolved = false;
+
       try {
         const reqStart = Date.now();
-        // Single superset bootstrap round-trip; active workspace slices are derived via useMemo.
-        const full = await apiService.getBootstrap({ ...partyOpts });
+        // Start network bootstrap immediately at t=0ms; hydrate local IndexedDB snapshot in parallel (~15ms)
+        const networkPromise = apiService.getBootstrap({ ...partyOpts });
+
+        if (isFirst && currentUid) {
+          void readBootstrapIdbCache(currentUid, user?.role).then((cached) => {
+            if (
+              !cached ||
+              networkResolved ||
+              gen !== loadGenerationRef.current ||
+              pendingWritesRef.current > 0
+            ) {
+              return;
+            }
+            hydratedFromIdb = true;
+            applyBootstrapSnapshot(cached);
+            markLoaded(false);
+            setBackgroundRefreshing(true);
+          });
+        }
+
+        const full = await networkPromise;
+        networkResolved = true;
         if (gen !== loadGenerationRef.current) return;
         if (pendingWritesRef.current > 0 || lastWriteAtRef.current > reqStart) {
           markLoaded(false);
           return;
         }
 
-        queryClient.setQueryData(fullBootstrapKey, full);
-
-        if (Array.isArray(full?.parties)) {
-          setParties(reconcileServerParties(full.parties.map(normalizeParty)));
-        }
-
-        if (isAdminUser) {
-          const remoteOwners = normalizeOwners(full?.businessOwners);
-          setBusinessOwners(remoteOwners);
-          if (remoteOwners.length === 0) {
-            try {
-              localStorage.removeItem(BUSINESS_OWNER_KEY);
-              localStorage.removeItem(WORKSPACE_VIEW_ALL_KEY);
-            } catch {
-              /* ignore */
-            }
-            setViewAllWorkspaces(false);
-            setActiveBusinessOwnerId('');
-            clearAllData();
-            markLoaded(true);
-            return;
-          }
-          const curBizId = String(activeBusinessOwnerIdRef.current || '').trim();
-          const selectedExists = remoteOwners.some(
-            (owner) => String(owner.id || owner._id) === curBizId
-          );
-          const nextOwner = selectedExists
-            ? curBizId
-            : String(remoteOwners[0]?.id || remoteOwners[0]?._id || '');
-          if (nextOwner && nextOwner !== curBizId) {
-            try {
-              localStorage.setItem(BUSINESS_OWNER_KEY, nextOwner);
-            } catch {
-              /* ignore */
-            }
-            setActiveBusinessOwnerId(nextOwner);
-          }
-          applyReporting(full?.reporting);
-        } else {
-          setBusinessOwners(normalizeOwners(full?.businessOwners));
-          applyPartyCross(full?.partyCross);
-        }
-        applyScopedFallback(full);
-        setBootstrapLoadError(null);
+        const hasOwners = applyBootstrapSnapshot(full);
         markLoaded(true);
+        if (hasOwners && currentUid) {
+          void writeBootstrapIdbCache(currentUid, user?.role, full);
+        }
       } catch (error) {
+        networkResolved = true;
         console.error('Unable to load bootstrap data', error);
-        if (gen === loadGenerationRef.current && isFirst) {
+        if (gen === loadGenerationRef.current && isFirst && !hydratedFromIdb) {
           setBootstrapLoadError(error?.message || 'Unable to load data');
         }
         if (gen === loadGenerationRef.current) {
@@ -798,17 +838,11 @@ export function AppProvider({ children }) {
       if (action === 'notification_read') {
         if (isTargetMe) {
           const notifId = payload.notificationId ? String(payload.notificationId) : '';
-          const now = new Date().toISOString();
           if (notifId) {
-            setNotifications((prev) =>
-              prev.map((n) =>
-                String(n.id || n._id) === notifId
-                  ? { ...n, readAt: n.readAt || now }
-                  : n
-              )
-            );
+            applyRemoteNotificationRead(notifId);
+          } else {
+            setNotificationUnreadCount((c) => Math.max(0, c - 1));
           }
-          setNotificationUnreadCount((c) => Math.max(0, c - 1));
           void refreshNotifications();
         }
         return;
@@ -927,6 +961,7 @@ export function AppProvider({ children }) {
     invalidateLotReceipt,
     isRefreshSuppressed,
     refreshNotifications,
+    applyRemoteNotificationRead,
     applyLocalNotificationsReadByContext,
     setNotifications,
     setNotificationUnreadCount,

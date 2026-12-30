@@ -83,16 +83,28 @@ export function useNotificationsData({ isAuthenticated, userRole, userId = '' })
 
       const promise = (async () => {
         try {
-          const [list, countRes, broadcasts] = await Promise.all([
-            apiService.getNotifications(),
-            apiService.getNotificationUnreadCount(),
-            apiService.getActiveBroadcasts(),
-          ]);
+          let nextList = [];
+          let nextCount = 0;
+          let nextAnn = null;
+          try {
+            const bundle = await apiService.getNotificationsBundle();
+            nextList = Array.isArray(bundle?.notifications) ? bundle.notifications : [];
+            nextCount = Number(bundle?.unreadCount) || 0;
+            const bcasts = bundle?.activeBroadcasts;
+            nextAnn = Array.isArray(bcasts) && bcasts.length > 0 ? bcasts[0] : null;
+          } catch (bundleErr) {
+            if (bundleErr?.status && bundleErr.status !== 404) throw bundleErr;
+            const [list, countRes, broadcasts] = await Promise.all([
+              apiService.getNotifications(),
+              apiService.getNotificationUnreadCount(),
+              apiService.getActiveBroadcasts(),
+            ]);
+            nextList = Array.isArray(list) ? list : [];
+            nextCount = Number(countRes?.count) || 0;
+            nextAnn = Array.isArray(broadcasts) && broadcasts.length > 0 ? broadcasts[0] : null;
+          }
           hasFetchedOnceRef.current = true;
           lastFetchedAtRef.current = Date.now();
-          const nextList = Array.isArray(list) ? list : [];
-          const nextCount = Number(countRes?.count) || 0;
-          const nextAnn = Array.isArray(broadcasts) && broadcasts.length > 0 ? broadcasts[0] : null;
 
           setNotifications((prev) => (sameNotificationsList(prev, nextList) ? prev : nextList));
           setNotificationUnreadCount((prev) => (prev === nextCount ? prev : nextCount));
@@ -124,10 +136,17 @@ export function useNotificationsData({ isAuthenticated, userRole, userId = '' })
 
   const markNotificationRead = useCallback(async (id) => {
     if (!id) return;
+    const idStr = String(id);
+    const existing = notificationsRef.current.find(
+      (n) => String(n?.id || n?._id || '') === idStr
+    );
+    if (existing && existing.readAt) {
+      return;
+    }
     const now = new Date().toISOString();
     setNotifications((prev) =>
       prev.map((n) =>
-        String(n.id || n._id) === String(id)
+        String(n.id || n._id) === idStr
           ? { ...n, readAt: n.readAt || now }
           : n
       )
@@ -138,6 +157,28 @@ export function useNotificationsData({ isAuthenticated, userRole, userId = '' })
     } catch (err) {
       console.warn('Mark notification read failed', err);
     }
+  }, []);
+
+  const applyRemoteNotificationRead = useCallback((id) => {
+    const idStr = id ? String(id) : '';
+    if (!idStr) return;
+    const existing = notificationsRef.current.find(
+      (n) => String(n?.id || n?._id || '') === idStr
+    );
+    if (existing && existing.readAt) {
+      return;
+    }
+    const now = new Date().toISOString();
+    if (existing) {
+      setNotifications((prev) =>
+        prev.map((n) =>
+          String(n.id || n._id) === idStr
+            ? { ...n, readAt: n.readAt || now }
+            : n
+        )
+      );
+    }
+    setNotificationUnreadCount((c) => Math.max(0, c - 1));
   }, []);
 
   const markAllNotificationsRead = useCallback(async () => {
@@ -219,6 +260,7 @@ export function useNotificationsData({ isAuthenticated, userRole, userId = '' })
       refreshNotifications,
       refreshPartyMotivation,
       markNotificationRead,
+      applyRemoteNotificationRead,
       markAllNotificationsRead,
       markNotificationsReadByContext,
       applyLocalNotificationsReadByContext,
@@ -233,6 +275,7 @@ export function useNotificationsData({ isAuthenticated, userRole, userId = '' })
       refreshNotifications,
       refreshPartyMotivation,
       markNotificationRead,
+      applyRemoteNotificationRead,
       markAllNotificationsRead,
       markNotificationsReadByContext,
       applyLocalNotificationsReadByContext,

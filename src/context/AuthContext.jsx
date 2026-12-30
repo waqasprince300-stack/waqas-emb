@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import apiService, { registerSessionExpiredHandler, resetSessionExpiredFlag } from '../services/api';
 import { disconnectRealtime } from '../services/realtime';
 import { getDeviceId, getDeviceLabel } from '../utils/deviceId';
+import { clearBootstrapIdbCache } from '../utils/bootstrapIdbCache';
 
 const AuthContext = createContext(null);
 const SESSION_KEY = 'waqas_emb_auth_session';
@@ -261,6 +262,7 @@ export function AuthProvider({ children }) {
 
     disconnectRealtime();
     apiService.clearMediaCache?.();
+    void clearBootstrapIdbCache();
     localStorage.removeItem(SESSION_KEY);
     try {
       localStorage.removeItem(BUSINESS_OWNER_STORAGE_KEY);

@@ -438,6 +438,7 @@ function useVoiceRecorderControl(onChange) {
   const timerRef = useRef(null);
   const cancelledRef = useRef(false);
   const startingRef = useRef(false);
+  const uploadingAudioRef = useRef(false);
   const elapsedRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -655,7 +656,7 @@ function useVoiceRecorderControl(onChange) {
   };
 
   const handleAudioUpload = async (file) => {
-    if (!file) return;
+    if (!file || uploadingAudioRef.current || startingRef.current || recording || processing) return;
     setRecError('');
     if (file.size === 0) {
       setRecError('Selected audio file is empty.');
@@ -676,6 +677,7 @@ function useVoiceRecorderControl(onChange) {
       setRecError('Please select a valid audio file.');
       return;
     }
+    uploadingAudioRef.current = true;
     setProcessing(true);
     try {
       const rawUrl = await blobToDataUrl(file);
@@ -691,6 +693,7 @@ function useVoiceRecorderControl(onChange) {
     } catch {
       if (mountedRef.current) setRecError('Could not read audio file.');
     } finally {
+      uploadingAudioRef.current = false;
       if (mountedRef.current) setProcessing(false);
     }
   };
