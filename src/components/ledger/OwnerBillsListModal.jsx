@@ -48,14 +48,20 @@ export default function OwnerBillsListModal({
   const [deletingId, setDeletingId] = useState(null);
   const deletingRef = useRef(false);
   const loadSeqRef = useRef(0);
+  const prevOwnerIdRef = useRef(ownerId);
   const contextBillsCountRef = useRef(contextBills.length);
   contextBillsCountRef.current = contextBills.length;
 
   useEffect(() => {
-    if (contextBills.length > 0) {
+    const ownerSwitched = String(prevOwnerIdRef.current || '') !== String(ownerId || '');
+    prevOwnerIdRef.current = ownerId;
+    if (ownerSwitched) {
+      setBills(contextBills);
+      setLoading(contextBills.length === 0);
+    } else if (contextBills.length > 0) {
       setBills(contextBills);
     }
-  }, [contextBills]);
+  }, [ownerId, contextBills]);
 
   const loadBills = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -109,6 +115,7 @@ export default function OwnerBillsListModal({
       try {
         const delRes = await apiService.deleteOwnerBill(billId, ownerId);
         clearOwnerBillsSessionCache(ownerId);
+        setBills((prev) => prev.filter((item) => String(item.id || item._id) !== billId));
         applyOwnerBillDeletedLocally?.(billId);
         const cascadedList = Array.isArray(delRes?.cascadedBillNos) ? delRes.cascadedBillNos : [];
         Swal.fire({

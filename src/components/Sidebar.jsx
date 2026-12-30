@@ -6,6 +6,7 @@ import { useApp, useAppStatus } from '../context/AppContext';
 import { Modal } from './UI';
 import { countPendingBillRevisionRequests } from '../utils/partyLedgerNotifications';
 import { preloadRoute } from '../utils/routePreloader';
+import SoundToggle from './SoundToggle';
 
 const navItems = [
   {
@@ -509,6 +510,8 @@ export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
                   Install App
                 </button>
               )}
+
+              <SoundToggle />
 
               <button
                 type="button"

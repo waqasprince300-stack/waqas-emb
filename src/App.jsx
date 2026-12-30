@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import Sidebar from './components/Sidebar';
 import LoaderDashboard from './components/LoaderDashboard';
 import NetworkActivityBar from './components/NetworkActivityBar';
+import PaymentCelebrationToast from './components/PaymentCelebrationToast';
 import NotificationBell, { LotNotificationListener } from './components/NotificationBell';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeProvider } from './context/ThemeContext';
@@ -436,6 +437,7 @@ function AppRoutes() {
   return (
     <SuperAdminShell>
       <NetworkActivityBar />
+      <PaymentCelebrationToast />
       <MarqueeBanner />
       <RouteChangeRefresher />
       <RouteChangeNotificationClearer />

@@ -49,6 +49,8 @@ import {
 import useDebounce from '../hooks/useDebounce';
 import useIsMobile from '../hooks/useIsMobile';
 import { numberToWords, formatLakhCrore } from '../utils/numberToWords';
+import { triggerPaymentCelebration } from '../utils/paymentFeedback';
+import SoundToggle from '../components/SoundToggle';
 
 /** Admin-approved / billable lot for party statement (mirrors Party Ledger “completed” side). */
 function isLotPartyBillableStatus(status) {
@@ -278,6 +280,26 @@ export default function Payments() {
   const [errors, setErrors] = useState({});
   const [paymentSaving, setPaymentSaving] = useState(false);
   const paymentSavingRef = useRef(false);
+  const paymentDeletingRef = useRef(false);
+  const [deletingPaymentId, setDeletingPaymentId] = useState(null);
+  const [recentlySavedPaymentId, setRecentlySavedPaymentId] = useState(null);
+  const savedPaymentTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedPaymentTimerRef.current) clearTimeout(savedPaymentTimerRef.current);
+    };
+  }, []);
+
+  const flashSavedPayment = useCallback((id) => {
+    if (!id) return;
+    if (savedPaymentTimerRef.current) clearTimeout(savedPaymentTimerRef.current);
+    setRecentlySavedPaymentId(String(id));
+    savedPaymentTimerRef.current = setTimeout(() => {
+      setRecentlySavedPaymentId(null);
+      savedPaymentTimerRef.current = null;
+    }, 1450);
+  }, []);
   const [selfPdfBusy, setSelfPdfBusy] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const listTopRef = useRef(null);
@@ -807,6 +829,9 @@ export default function Payments() {
         }
       }
 
+      const savedAmountNum = Number(form.amount) || 0;
+      const savedPartyLabel = String(form.party || '').trim() || 'Owner';
+      const savedType = form.type;
       setForm({
         type: 'Received',
         amount: '',
@@ -820,12 +845,21 @@ export default function Payments() {
       });
       setErrors({});
       setModal(false);
+      if (createdPayId) {
+        flashSavedPayment(createdPayId);
+      }
       if (settlementFailedMsg) {
         paymentToast('warning', `Payment saved, lekin bill link nahi hua: ${settlementFailedMsg}`);
       } else if (settledBillNo) {
-        paymentToast('success', `Payment saved & Bill #${settledBillNo} par settle ho gayi!`);
+        triggerPaymentCelebration({
+          title: `₨${savedAmountNum.toLocaleString()} Payment Saved`,
+          subtitle: `Bill #${settledBillNo} par settle ho gayi`,
+        });
       } else {
-        paymentToast('success', 'Payment saved successfully');
+        triggerPaymentCelebration({
+          title: `₨${savedAmountNum.toLocaleString()} ${savedType === 'Paid' ? 'Paid' : 'Received'} Saved`,
+          subtitle: savedPartyLabel,
+        });
       }
     } catch (err) {
       paymentToast('error', 'Payment could not be saved. Please try again.');
@@ -836,7 +870,7 @@ export default function Payments() {
   };
 
   const handleDelete = async (paymentRow) => {
-    if (!isAdmin) return;
+    if (!isAdmin || paymentDeletingRef.current) return;
     const id = paymentRow?.id ?? paymentRow?._id;
     if (!id) return;
     if (isPaymentLockedToOwnerBill(paymentRow)) {
@@ -861,7 +895,9 @@ export default function Payments() {
       cancelButtonColor: 'var(--text-muted, #6b7280)',
       confirmButtonText: 'Yes, delete it',
     });
-    if (!result.isConfirmed) return;
+    if (!result.isConfirmed || paymentDeletingRef.current) return;
+    paymentDeletingRef.current = true;
+    setDeletingPaymentId(String(id));
     try {
       await deletePayment(id, {
         businessOwnerId: paymentRow.businessOwnerId,
@@ -880,6 +916,9 @@ export default function Payments() {
       } else {
         paymentToast('error', String(e?.message || e || 'Could not delete payment'));
       }
+    } finally {
+      paymentDeletingRef.current = false;
+      setDeletingPaymentId(null);
     }
   };
 
@@ -1654,7 +1693,10 @@ export default function Payments() {
                   );
 
                   return (
-                    <tr key={`${String(p.id)}-${p._synthetic ? 'b' : 'p'}`}>
+                    <tr
+                      key={`${String(p.id)}-${p._synthetic ? 'b' : 'p'}`}
+                      className={!p._synthetic && recentlySavedPaymentId && String(recentlySavedPaymentId) === String(p.id) ? 'lot-just-saved' : undefined}
+                    >
                       <td style={{ color: 'var(--text-muted)', fontWeight: 500, whiteSpace: 'nowrap' }}>
                         {filtered.length - (pageStart + i)}
                       </td>
@@ -1841,9 +1883,9 @@ export default function Payments() {
                                 ? `Locked to Bill #${p.billedInBillNo || ''} — click for details`
                                 : 'Delete payment'
                             }
-                            disabled={!isAdmin || p._synthetic}
+                            disabled={!isAdmin || p._synthetic || deletingPaymentId === String(p.id)}
                             style={
-                              !isAdmin || p._synthetic
+                              !isAdmin || p._synthetic || deletingPaymentId === String(p.id)
                                 ? { opacity: 0.45, cursor: 'not-allowed' }
                                 : isPaymentLockedToOwnerBill(p)
                                   ? { opacity: 0.55 }
@@ -1917,7 +1959,7 @@ export default function Payments() {
             return (
               <div
                 key={`mob-${String(p.id)}-${p._synthetic ? 'b' : 'p'}`}
-                className="payment-card-mobile"
+                className={`payment-card-mobile${!p._synthetic && recentlySavedPaymentId && String(recentlySavedPaymentId) === String(p.id) ? ' lot-just-saved' : ''}`}
               >
                 <div className="pmc-header">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -2057,6 +2099,7 @@ export default function Payments() {
                     <button
                       className="btn-icon"
                       onClick={() => handleDelete(p)}
+                      disabled={deletingPaymentId === String(p.id)}
                       title={
                         isPaymentLockedToOwnerBill(p)
                           ? `Locked to Bill #${p.billedInBillNo || ''} — click for details`
@@ -2064,7 +2107,7 @@ export default function Payments() {
                       }
                       style={{
                         marginLeft: 'auto',
-                        ...(isPaymentLockedToOwnerBill(p) ? { opacity: 0.55 } : {}),
+                        ...(isPaymentLockedToOwnerBill(p) || deletingPaymentId === String(p.id) ? { opacity: 0.55 } : {}),
                       }}
                     >
                       <svg
@@ -2112,6 +2155,9 @@ export default function Payments() {
           }}
           footer={
             <>
+              <div style={{ marginRight: 'auto', display: 'flex', alignItems: 'center' }}>
+                <SoundToggle compact />
+              </div>
               <button
                 type="button"
                 className="btn btn-ghost"

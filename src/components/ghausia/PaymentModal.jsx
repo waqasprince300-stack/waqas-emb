@@ -1,6 +1,7 @@
 import React from 'react';
 import { Modal, FormGroup } from '../UI';
 import Loader from '../Loader';
+import SoundToggle from '../SoundToggle';
 import { numberToWords } from '../../utils/numberToWords';
 
 export default function PaymentModal({
@@ -31,6 +32,9 @@ export default function PaymentModal({
       }}
       footer={
         <>
+          <div style={{ marginRight: 'auto', display: 'flex', alignItems: 'center' }}>
+            <SoundToggle compact />
+          </div>
           <button
             type="button"
             className="btn btn-ghost"
@@ -170,9 +174,12 @@ export default function PaymentModal({
         </FormGroup>
         <FormGroup label="Linked Lot (optional)">
           <select
-            className="form-select"
+            className={`form-select${payErrors.linkedLot ? ' input-error' : ''}`}
             value={payForm.linkedLot}
-            onChange={(e) => setPayForm((f) => ({ ...f, linkedLot: e.target.value }))}
+            onChange={(e) => {
+              setPayForm((f) => ({ ...f, linkedLot: e.target.value }));
+              setPayErrors((p) => ({ ...p, linkedLot: undefined }));
+            }}
           >
             <option value="">None</option>
             {collectionLots.map((l) => {
@@ -185,6 +192,11 @@ export default function PaymentModal({
               );
             })}
           </select>
+          {payErrors.linkedLot && (
+            <span style={{ color: 'var(--danger, #dc2626)', fontSize: 11, marginTop: 3, display: 'block' }}>
+              {payErrors.linkedLot}
+            </span>
+          )}
         </FormGroup>
         <FormGroup label="Note">
           <input

@@ -407,7 +407,7 @@ function PartyFinancialStats({ stats, hideAmounts }) {
   );
 }
 
-function TrashView({ trashedParties, trashedOwners, loading, onRestoreParty, onPermanentDeleteParty, onRestoreOwner, onPermanentDeleteOwner }) {
+function TrashView({ trashedParties, trashedOwners, loading, busyId = '', onRestoreParty, onPermanentDeleteParty, onRestoreOwner, onPermanentDeleteOwner }) {
   if (loading) {
     return <div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}><LoaderDashboard height={30} width={30} /></div>;
   }
@@ -427,8 +427,8 @@ function TrashView({ trashedParties, trashedOwners, loading, onRestoreParty, onP
                   <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Deleted: {formatDisplayDateTime(party.deletedAt)}</div>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn btn-ghost" onClick={() => onRestoreParty(party._id)} style={{ color: 'var(--primary)', padding: '6px 12px' }}>Restore</button>
-                  <button className="btn btn-ghost" onClick={() => onPermanentDeleteParty(party)} style={{ color: 'var(--danger)', padding: '6px 12px' }}>Delete</button>
+                  <button className="btn btn-ghost" disabled={Boolean(busyId)} onClick={() => onRestoreParty(party._id)} style={{ color: 'var(--primary)', padding: '6px 12px' }}>{busyId === String(party._id) ? 'Working…' : 'Restore'}</button>
+                  <button className="btn btn-ghost" disabled={Boolean(busyId)} onClick={() => onPermanentDeleteParty(party)} style={{ color: 'var(--danger)', padding: '6px 12px' }}>Delete</button>
                 </div>
               </div>
             ))}
@@ -449,8 +449,8 @@ function TrashView({ trashedParties, trashedOwners, loading, onRestoreParty, onP
                   <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Deleted: {formatDisplayDateTime(owner.deletedAt)}</div>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn btn-ghost" onClick={() => onRestoreOwner(owner._id)} style={{ color: 'var(--primary)', padding: '6px 12px' }}>Restore</button>
-                  <button className="btn btn-ghost" onClick={() => onPermanentDeleteOwner(owner)} style={{ color: 'var(--danger)', padding: '6px 12px' }}>Delete</button>
+                  <button className="btn btn-ghost" disabled={Boolean(busyId)} onClick={() => onRestoreOwner(owner._id)} style={{ color: 'var(--primary)', padding: '6px 12px' }}>{busyId === String(owner._id) ? 'Working…' : 'Restore'}</button>
+                  <button className="btn btn-ghost" disabled={Boolean(busyId)} onClick={() => onPermanentDeleteOwner(owner)} style={{ color: 'var(--danger)', padding: '6px 12px' }}>Delete</button>
                 </div>
               </div>
             ))}
@@ -549,6 +549,8 @@ export default function Parties() {
   const [trashedParties, setTrashedParties] = useState([]);
   const [trashedOwners, setTrashedOwners] = useState([]);
   const [trashLoading, setTrashLoading] = useState(false);
+  const [trashBusyId, setTrashBusyId] = useState('');
+  const trashActionBusyRef = useRef(false);
 
   useEffect(() => {
     const el = listTopRef.current;
@@ -936,7 +938,11 @@ export default function Parties() {
           trashedParties={trashedParties}
           trashedOwners={trashedOwners}
           loading={trashLoading}
+          busyId={trashBusyId}
           onRestoreParty={async (id) => {
+            if (trashActionBusyRef.current) return;
+            trashActionBusyRef.current = true;
+            setTrashBusyId(String(id));
             try {
               await apiService.restoreParty(id);
               setTrashedParties(prev => prev.filter(p => String(p._id) !== String(id)));
@@ -948,9 +954,13 @@ export default function Parties() {
                 title: 'Restore Failed',
                 text: err?.message || 'Failed to restore party.',
               });
+            } finally {
+              trashActionBusyRef.current = false;
+              setTrashBusyId('');
             }
           }}
           onPermanentDeleteParty={async (party) => {
+            if (trashActionBusyRef.current) return;
             const cleanName = party.name.replace(/ \(Deleted \d+\)$/, '');
             const res = await Swal.fire({
               icon: 'warning',
@@ -960,7 +970,9 @@ export default function Parties() {
               confirmButtonText: 'Delete Forever',
               confirmButtonColor: '#dc2626',
             });
-            if (!res.isConfirmed) return;
+            if (!res.isConfirmed || trashActionBusyRef.current) return;
+            trashActionBusyRef.current = true;
+            setTrashBusyId(String(party._id));
             try {
               await apiService.deletePermanentParty(party._id);
               setTrashedParties(prev => prev.filter(p => String(p._id) !== String(party._id)));
@@ -968,9 +980,15 @@ export default function Parties() {
               Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Party permanently deleted', timer: 2200, showConfirmButton: false });
             } catch (err) {
               Swal.fire({ icon: 'error', title: 'Delete failed', text: err.message || 'Failed to delete party' });
+            } finally {
+              trashActionBusyRef.current = false;
+              setTrashBusyId('');
             }
           }}
           onRestoreOwner={async (id) => {
+            if (trashActionBusyRef.current) return;
+            trashActionBusyRef.current = true;
+            setTrashBusyId(String(id));
             try {
               await apiService.restoreBusinessOwner(id);
               setTrashedOwners(prev => prev.filter(o => String(o._id) !== String(id)));
@@ -978,9 +996,13 @@ export default function Parties() {
               setActiveTab('active');
             } catch (err) {
               Swal.fire({ icon: 'error', title: 'Restore failed', text: err.message || 'Failed to restore workspace' });
+            } finally {
+              trashActionBusyRef.current = false;
+              setTrashBusyId('');
             }
           }}
           onPermanentDeleteOwner={async (owner) => {
+            if (trashActionBusyRef.current) return;
             const cleanName = owner.name.replace(/ \(Deleted \d+\)$/, '');
             const res = await Swal.fire({
               icon: 'warning',
@@ -990,7 +1012,9 @@ export default function Parties() {
               confirmButtonText: 'Delete Forever',
               confirmButtonColor: '#dc2626',
             });
-            if (!res.isConfirmed) return;
+            if (!res.isConfirmed || trashActionBusyRef.current) return;
+            trashActionBusyRef.current = true;
+            setTrashBusyId(String(owner._id));
             try {
               await apiService.deletePermanentBusinessOwner(owner._id, { force: true });
               setTrashedOwners(prev => prev.filter(o => String(o._id) !== String(owner._id)));
@@ -998,6 +1022,9 @@ export default function Parties() {
               Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Workspace permanently deleted', timer: 2200, showConfirmButton: false });
             } catch (err) {
               Swal.fire({ icon: 'error', title: 'Delete failed', text: err.message || 'Failed to delete workspace' });
+            } finally {
+              trashActionBusyRef.current = false;
+              setTrashBusyId('');
             }
           }}
         />

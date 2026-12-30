@@ -59,7 +59,8 @@ const OwnerBillsListModal = lazy(() =>
 );
 import { LotStatusChips } from '../components/lots/LotVisuals';
 import { pairLinkedLots, adminStatusShortLabel } from '../utils/lotStatusVisuals';
-import { createOwnerSettledAmountLookup } from '../utils/lotKeyHelpers';
+import { createOwnerSettledAmountLookup, scopedLinkedLotKey } from '../utils/lotKeyHelpers';
+import { triggerPaymentCelebration } from '../utils/paymentFeedback';
 import { isAutoOwnerLotSettlement, isOwnerPartyMatch } from '../utils/paymentDisplay';
 import {
   computeWorkspaceOwnerReceivable,
@@ -2076,9 +2077,35 @@ export default function GhausiaCollection() {
 
   const validatePayForm = () => {
     const errs = {};
-    if (!payForm.amount) errs.amount = 'Amount is required';
+    const numAmt = Number(payForm.amount);
+    if (!payForm.amount || String(payForm.amount).trim() === '') {
+      errs.amount = 'Amount is required';
+    } else if (!Number.isFinite(numAmt) || numAmt <= 0) {
+      errs.amount = 'Amount must be greater than zero';
+    }
     if (!payForm.date) errs.date = 'Date is required';
     if (payForm.type === 'Paid' && !payForm.party) errs.party = 'Please select a party';
+    if (payForm.linkedLot) {
+      const targetBiz = String(
+        (!viewAllWorkspaces && activeBusinessOwnerId) ||
+          businessOwners?.[0]?.id ||
+          businessOwners?.[0]?._id ||
+          ''
+      ).trim();
+      const scopedKey = scopedLinkedLotKey(payForm.linkedLot, targetBiz);
+      const dup = (reportingPayments || []).some((p) => {
+        if (p.type !== payForm.type || !p.linkedLot) return false;
+        const pBiz = String(p.businessOwnerId?._id ?? p.businessOwnerId ?? '').trim();
+        if (targetBiz && pBiz && targetBiz !== pBiz) return false;
+        return scopedLinkedLotKey(p.linkedLot, pBiz) === scopedKey;
+      });
+      if (dup) {
+        errs.linkedLot =
+          payForm.type === 'Received'
+            ? 'An owner payment is already linked to this lot in this workspace.'
+            : 'A party payment is already linked to this lot in this workspace.';
+      }
+    }
     setPayErrors(errs);
     return Object.keys(errs).length === 0;
   };
@@ -2089,16 +2116,45 @@ export default function GhausiaCollection() {
     paymentSavingRef.current = true;
     setPaymentSaving(true);
     try {
+      const targetBiz = String(
+        (!viewAllWorkspaces && activeBusinessOwnerId) ||
+          businessOwners?.[0]?.id ||
+          businessOwners?.[0]?._id ||
+          ''
+      ).trim();
+      const partyTrim = String(payForm.party || '').trim();
+      const partyLower = partyTrim.toLowerCase();
+      const isOwnerName =
+        partyLower === 'owner' ||
+        partyLower === 'other' ||
+        (businessOwners || []).some(
+          (o) => String(o?.name || '').trim().toLowerCase() === partyLower
+        );
+      const matchedParty =
+        partyLower && !isOwnerName
+          ? (parties || []).find(
+              (p) =>
+                String(p.name || '').trim().toLowerCase() === partyLower &&
+                targetBiz &&
+                String(p.businessOwnerId || '') === targetBiz
+            ) ||
+            (parties || []).find(
+              (p) => String(p.name || '').trim().toLowerCase() === partyLower
+            )
+          : null;
+      const savedAmt = Number(payForm.amount);
+      const savedType = payForm.type;
       await addPayment(
         {
           type: payForm.type,
-          amount: Number(payForm.amount),
+          amount: savedAmt,
           party: payForm.party,
+          ...(matchedParty ? { partyId: matchedParty.id || matchedParty._id } : {}),
           date: payForm.date,
           linkedLot: payForm.linkedLot,
           note: payForm.note,
         },
-        { businessOwnerId: activeBusinessOwnerId }
+        { businessOwnerId: targetBiz }
       );
       setPayModal(false);
       setPayErrors({});
@@ -2109,6 +2165,10 @@ export default function GhausiaCollection() {
         date: '',
         note: '',
         linkedLot: '',
+      });
+      triggerPaymentCelebration({
+        title: `₨${savedAmt.toLocaleString()} ${savedType === 'Paid' ? 'Paid' : 'Received'} Saved`,
+        subtitle: partyTrim || 'Owner',
       });
     } catch (err) {
       Swal.fire({

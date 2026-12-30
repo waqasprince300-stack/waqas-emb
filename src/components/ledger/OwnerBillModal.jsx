@@ -8,6 +8,7 @@ import { Modal } from '../UI';
 import { formatDisplayDate } from '../../utils/dateFilters';
 import { formatLakhCrore } from '../../utils/numberToWords';
 import { clearOwnerBillsSessionCache } from '../../utils/ownerBillCache';
+import { playPaymentSuccessChime } from '../../utils/paymentFeedback';
 import { computeOwnerBillNextDefaults, billBelongsToWorkspace } from '../../utils/ownerBillDefaults';
 import { downloadOwnerBillPdf } from '../../utils/ownerBillPdf';
 import {
@@ -1117,6 +1118,7 @@ export default function OwnerBillModal({
         timer: 3400,
       });
 
+      playPaymentSuccessChime();
       justSavedRef.current = true;
       onRefreshPayments?.();
       onSaved?.(savedResult || { ...payload, billNo, bookNo });

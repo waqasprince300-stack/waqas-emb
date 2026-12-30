@@ -50,6 +50,7 @@ import { apiService } from '../services/api';
 import { onDataChanged } from '../services/realtime';
 import { formatDisplayDateTime } from '../utils/dateFilters';
 import useDebounce from '../hooks/useDebounce';
+import { triggerPaymentCelebration } from '../utils/paymentFeedback';
 import './personalKhata.css';
 
 /** Ensure a khata state from any source has a valid business list + active id. */
@@ -246,6 +247,14 @@ export default function PersonalKhata({ standalone = false } = {}) {
   const [bizModalOpen, setBizModalOpen] = useState(false);
   const [formBizName, setFormBizName] = useState('');
   const [search, setSearch] = useState('');
+  const [recentlySavedEntryId, setRecentlySavedEntryId] = useState(null);
+  const savedEntryTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedEntryTimerRef.current) clearTimeout(savedEntryTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     stateRef.current = { businesses, activeBusinessId, contacts, entries };
@@ -953,9 +962,20 @@ export default function PersonalKhata({ standalone = false } = {}) {
       };
       setEntryModal(null);
       const nextContacts = contacts.map((c) => (c.id === cid ? { ...c, updatedAt: ts } : c));
+      if (savedEntryTimerRef.current) clearTimeout(savedEntryTimerRef.current);
+      setRecentlySavedEntryId(row.id);
+      savedEntryTimerRef.current = setTimeout(() => {
+        setRecentlySavedEntryId(null);
+        savedEntryTimerRef.current = null;
+      }, 1450);
+      const contactLabel = contacts.find((c) => c.id === cid)?.name || 'Personal Khata';
       await commitState({
         contacts: nextContacts,
         entries: [row, ...entries],
+      });
+      triggerPaymentCelebration({
+        title: `₨${amount.toLocaleString()} ${type === 'received' ? 'Received' : 'Paid Out'}`,
+        subtitle: contactLabel,
       });
     } finally {
       khataWriteBusyRef.current = false;
@@ -1424,7 +1444,10 @@ export default function PersonalKhata({ standalone = false } = {}) {
               </div>
             ) : (
               chronological.map((e) => (
-                <div key={e.id} className="pk-tx-row">
+                <div
+                  key={e.id}
+                  className={`pk-tx-row${recentlySavedEntryId === e.id ? ' pk-tx-row--just-saved' : ''}`}
+                >
                   <div className="pk-tx-main">
                     <div className="pk-tx-time">{fmtWhen(e.updatedAt || e.createdAt)}</div>
                     <div className="pk-tx-desc">{e.description}</div>

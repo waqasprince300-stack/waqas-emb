@@ -22,6 +22,7 @@ import useDebounce from '../hooks/useDebounce';
 import useIsMobile from '../hooks/useIsMobile';
 import { LotKindBadge, LotAlertTags } from '../components/lots/LotVisuals';
 import { lotStatusTone, adminStatusShortLabel, pairLinkedLots, isPairedWithPrevious } from '../utils/lotStatusVisuals';
+import { triggerPaymentCelebration } from '../utils/paymentFeedback';
 
 function hasOwnerReceivedForLot(lot, payments) {
   if (!lot) return false;
@@ -192,6 +193,7 @@ export default function ReviewLots() {
   /** Deep link: /review-lots?lotId=… → focus that pending lot. */
   const deepLinkScrollTimerRef = useRef(null);
   const busyActionRef = useRef(false);
+  const [busyMode, setBusyMode] = useState('');
 
   useEffect(() => {
     return () => {
@@ -313,20 +315,17 @@ export default function ReviewLots() {
       if (busyActionRef.current) return;
       busyActionRef.current = true;
       setBusyId(lot.id);
+      setBusyMode('approve');
       try {
         await approveLotCompletion(lot.id, {
           businessOwnerId: lot.businessOwnerId,
           ...(finalOwnerBillAmount !== undefined ? { ownerBillingChoice: 'custom_ghausia', ownerBillAmount: finalOwnerBillAmount } : {}),
           skipBillable,
         });
-        Swal.fire({
-          toast: true,
-          position: 'top-end',
-          icon: 'success',
-          title: 'Lot approved',
-          showConfirmButton: false,
-          timer: 2200,
-          timerProgressBar: true,
+        triggerPaymentCelebration({
+          title: `Lot #${lot.lotNo || lot.lotNumber || '—'} Approved`,
+          subtitle: skipBillable ? 'Marked completed' : 'Moved to Billable Lots',
+          playSound: false,
         });
       } catch (e) {
         if (isStaleLotApprovalError(e)) {
@@ -338,6 +337,7 @@ export default function ReviewLots() {
       } finally {
         busyActionRef.current = false;
         setBusyId(null);
+        setBusyMode('');
       }
       return;
     }
@@ -380,19 +380,16 @@ export default function ReviewLots() {
     if (busyActionRef.current) return;
     busyActionRef.current = true;
     setBusyId(lot.id);
+    setBusyMode('approve');
     try {
       await approveLotCompletion(lot.id, {
         businessOwnerId: lot.businessOwnerId,
         ...normalBillingBody,
       });
-      Swal.fire({
-        toast: true,
-        position: 'top-end',
-        icon: 'success',
-        title: 'Lot approved',
-        showConfirmButton: false,
-        timer: 2200,
-        timerProgressBar: true,
+      triggerPaymentCelebration({
+        title: `Lot #${lot.lotNo || lot.lotNumber || '—'} Approved`,
+        subtitle: 'Moved to Billable Lots',
+        playSound: false,
       });
     } catch (e) {
       if (isStaleLotApprovalError(e)) {
@@ -412,6 +409,7 @@ export default function ReviewLots() {
     } finally {
       busyActionRef.current = false;
       setBusyId(null);
+      setBusyMode('');
     }
   };
 
@@ -428,21 +426,20 @@ export default function ReviewLots() {
       return;
     }
     busyActionRef.current = true;
+    const rejectedLotLabel = rejectModal.lotNo || rejectModal.lotNumber || '—';
     setBusyId(rejectModal.id);
+    setBusyMode('reject');
     try {
       await rejectLotCompletion(rejectModal.id, note, {
         businessOwnerId: rejectModal.businessOwnerId,
       });
       setRejectModal(null);
       setRejectReason('');
-      Swal.fire({
-        toast: true,
-        position: 'top-end',
-        icon: 'success',
-        title: 'Lot rejected',
-        showConfirmButton: false,
-        timer: 2200,
-        timerProgressBar: true,
+      triggerPaymentCelebration({
+        title: `Lot #${rejectedLotLabel} Rejected`,
+        subtitle: 'Sent back to party with note',
+        playSound: false,
+        tone: 'amber',
       });
     } catch (e) {
       if (isStaleLotApprovalError(e)) {
@@ -464,6 +461,7 @@ export default function ReviewLots() {
     } finally {
       busyActionRef.current = false;
       setBusyId(null);
+      setBusyMode('');
     }
   };
 
@@ -577,7 +575,7 @@ export default function ReviewLots() {
                     <tr
                       key={l.id}
                       id={`rl-lot-row-${l.id}`}
-                      className={`lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
+                      className={`lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}${busyId === l.id ? ` rl-lot-processing rl-lot-processing--${busyMode || 'approve'}` : ''}`}
                       style={
                         String(highlightLotId) === String(l.id)
                           ? { background: 'var(--warning-bg, #fef3c7)', boxShadow: 'inset 0 0 0 2px var(--warning, #f59e0b)' }
@@ -724,7 +722,7 @@ export default function ReviewLots() {
             const pairedChild = isPairedWithPrevious(paginatedPendingLots, idx);
             const tone = lotStatusTone(l.status);
             return (
-              <div key={l.id} id={`rl-lot-card-${l.id}`} className={`review-mobile-card modern-lot-card lot-tone-card lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-card--dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''} animate-fade-in`} style={String(highlightLotId) === String(l.id) ? { outline: '2px solid var(--warning, #f59e0b)' } : undefined}>
+              <div key={l.id} id={`rl-lot-card-${l.id}`} className={`review-mobile-card modern-lot-card lot-tone-card lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-card--dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}${busyId === l.id ? ` rl-lot-processing rl-lot-processing--${busyMode || 'approve'}` : ''} animate-fade-in`} style={String(highlightLotId) === String(l.id) ? { outline: '2px solid var(--warning, #f59e0b)' } : undefined}>
                 <div className="rl-mob-header">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
                     <div className="rl-mob-lot-no">{l.lotNo || l.lotNumber}</div>
