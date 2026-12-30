@@ -1,5 +1,4 @@
 import React from 'react';
-import Loader from '../Loader';
 import { useApp } from '../../context/AppContext';
 import { formatLakhCrore } from '../../utils/numberToWords';
 
@@ -47,26 +46,12 @@ function SummaryCards({
     <div style={{ position: 'relative', marginBottom: 22 }}>
       {statsRefreshing && (
         <div
-          aria-busy="true"
+          className="summary-sync-badge hide-print"
+          role="status"
           aria-live="polite"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            zIndex: 2,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 10,
-            background: 'rgba(255, 255, 255, 0.72)',
-            backdropFilter: 'blur(2px)',
-            borderRadius: 12,
-            pointerEvents: 'none',
-          }}
         >
-          <Loader />
-          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>
-            Updating…
-          </span>
+          <span className="summary-sync-dot" aria-hidden="true" />
+          <span>Syncing…</span>
         </div>
       )}
       {showSummaryCards && (

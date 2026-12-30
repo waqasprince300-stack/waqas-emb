@@ -68,7 +68,11 @@ export default function OtpVerify({
         )}
       </div>
 
-      {error && <div className="alert alert-warning">{error}</div>}
+      {error && (
+        <div key={error} className="alert alert-warning auth-alert-shake">
+          {error}
+        </div>
+      )}
       {resendMsg && <div className="alert alert-success">{resendMsg}</div>}
 
       {devCode && (
@@ -101,12 +105,19 @@ export default function OtpVerify({
       {extraFields}
 
       <button
-        className="btn btn-primary"
+        className={`btn btn-primary auth-submit-btn${submitting ? ' is-submitting' : ''}`}
         type="submit"
         disabled={submitting || code.length < 4}
         style={{ width: '100%', justifyContent: 'center' }}
       >
-        {submitting ? 'Please wait…' : submitLabel}
+        {submitting ? (
+          <span className="auth-submit-busy">
+            <span className="auth-btn-spinner" aria-hidden="true" />
+            <span>Verifying…</span>
+          </span>
+        ) : (
+          submitLabel
+        )}
       </button>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 4, fontSize: 13 }}>

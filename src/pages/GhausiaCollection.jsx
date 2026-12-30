@@ -193,8 +193,37 @@ export default function GhausiaCollection() {
   const BILLABLE_PAGE_SIZE = 5;
   /** Instant UI while complete/settle API calls finish (removed when server state catches up). */
   const [optimisticCompletions, setOptimisticCompletions] = useState({});
+  /** Instant 0ms optimistic status & party dropdown patches on slow connections. */
+  const [optimisticInlinePatches, setOptimisticInlinePatches] = useState({});
+  const [recentlySavedLotId, setRecentlySavedLotId] = useState(null);
+  const justSavedTimerRef = useRef(null);
   const lotFormDirtyRef = useRef(false);
   const openedBillDeepLinkRef = useRef('');
+
+  useEffect(() => {
+    return () => {
+      if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
+    };
+  }, []);
+
+  const flashSavedLot = useCallback((id) => {
+    if (!id) return;
+    if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
+    setRecentlySavedLotId(String(id));
+    justSavedTimerRef.current = setTimeout(() => {
+      setRecentlySavedLotId(null);
+      justSavedTimerRef.current = null;
+    }, 1400);
+  }, []);
+
+  const clearOptimisticInlinePatch = useCallback((lotKey) => {
+    setOptimisticInlinePatches((prev) => {
+      if (!prev[lotKey]) return prev;
+      const next = { ...prev };
+      delete next[lotKey];
+      return next;
+    });
+  }, []);
 
   const confirmCloseLotModal = async () => {
     if (lotSaving) return false;
@@ -326,12 +355,17 @@ export default function GhausiaCollection() {
   ]);
 
   const effectiveCollectionLots = useMemo(() => {
-    if (!Object.keys(optimisticCompletions).length) return collectionLots;
+    const hasComp = Object.keys(optimisticCompletions).length > 0;
+    const hasInline = Object.keys(optimisticInlinePatches).length > 0;
+    if (!hasComp && !hasInline) return collectionLots;
     return collectionLots.map((l) => {
-      const opt = optimisticCompletions[String(l.id)];
-      return opt?.lotPatch ? { ...l, ...opt.lotPatch } : l;
+      const key = String(l.id);
+      const inlinePatch = hasInline ? optimisticInlinePatches[key] : null;
+      const compPatch = hasComp ? optimisticCompletions[key]?.lotPatch : null;
+      if (!inlinePatch && !compPatch) return l;
+      return { ...l, ...(inlinePatch || {}), ...(compPatch || {}) };
     });
-  }, [collectionLots, optimisticCompletions]);
+  }, [collectionLots, optimisticCompletions, optimisticInlinePatches]);
 
   const effectivePayments = useMemo(() => {
     const pending = Object.values(optimisticCompletions)
@@ -497,6 +531,7 @@ export default function GhausiaCollection() {
       }
 
       await Promise.all([partyEditPromise, paymentPromise]);
+      flashSavedLot(lot.id);
     } finally {
       completingLotsRef.current.delete(lotKey);
       setCompletionPersistingLotId(null);
@@ -545,8 +580,9 @@ export default function GhausiaCollection() {
       return;
     }
 
-    const key = `status:${String(lot?.id || '')}`;
-    if (!lot?.id || partyChangeLocksRef.current.has(key)) return;
+    const lotIdKey = String(lot?.id || '');
+    const key = `status:${lotIdKey}`;
+    if (!lotIdKey || partyChangeLocksRef.current.has(key)) return;
     partyChangeLocksRef.current.add(key);
     setInlineSummaryBusy(true);
     try {
@@ -565,9 +601,16 @@ export default function GhausiaCollection() {
         lotUpdate.pendingReviewSubmittedAt = new Date().toISOString();
       }
 
+      setOptimisticInlinePatches((prev) => ({
+        ...prev,
+        [lotIdKey]: lotUpdate,
+      }));
+
       try {
         await updateLot(lot.id, lotUpdate, { businessOwnerId: lotBizId(lot) });
+        flashSavedLot(lot.id);
       } catch (e) {
+        clearOptimisticInlinePatch(lotIdKey);
         Swal.fire({ icon: 'error', title: 'Could not update lot', text: 'Please try again.' });
         return;
       }
@@ -595,6 +638,7 @@ export default function GhausiaCollection() {
         console.error(e);
       }
     } finally {
+      clearOptimisticInlinePatch(lotIdKey);
       partyChangeLocksRef.current.delete(key);
       setInlineSummaryBusy(false);
     }
@@ -1866,6 +1910,12 @@ export default function GhausiaCollection() {
             });
           }
         }
+        if (createdMain?.id) {
+          flashSavedLot(createdMain.id);
+        }
+      }
+      if (editing?.id) {
+        flashSavedLot(editing.id);
       }
       rememberLotFormSave(saveForm, { collectionId: targetBiz });
       setModal(null);
@@ -1972,7 +2022,9 @@ export default function GhausiaCollection() {
     partyChangeLocksRef.current.add(key);
     setInlineSummaryBusy(true);
     try {
-      const lot = collectionLots.find((l) => String(l.id) === String(lotId));
+      const lot =
+        effectiveCollectionLots.find((l) => String(l.id) === String(lotId)) ||
+        collectionLots.find((l) => String(l.id) === String(lotId));
       const biz = lot ? lotBizId(lot) : String(activeBusinessOwnerId || '').trim();
       const currentDate = toLocalYmd();
       const selectedParty = parties.find((p) => p.id === partyId);
@@ -1990,7 +2042,13 @@ export default function GhausiaCollection() {
         if (partyId) payload.dispatchDate = currentDate;
       }
 
+      setOptimisticInlinePatches((prev) => ({
+        ...prev,
+        [key]: payload,
+      }));
+
       await updateLot(lotId, payload, { businessOwnerId: biz });
+      flashSavedLot(lotId);
 
       if (partyId && shouldUpdateStatus) {
         await updatePartyEdit(
@@ -2003,12 +2061,14 @@ export default function GhausiaCollection() {
         );
       }
     } catch (err) {
+      clearOptimisticInlinePatch(key);
       Swal.fire({
         icon: 'error',
         title: 'Party update failed',
         text: err?.message || 'Could not update party assignment.',
       });
     } finally {
+      clearOptimisticInlinePatch(key);
       partyChangeLocksRef.current.delete(key);
       setInlineSummaryBusy(false);
     }
@@ -2529,6 +2589,7 @@ export default function GhausiaCollection() {
           parties={parties}
           businessOwners={businessOwners}
           completionPersistingLotId={completionPersistingLotId}
+          recentlySavedLotId={recentlySavedLotId}
           inlineSummaryBusy={inlineSummaryBusy}
           setLotStatus={setLotStatus}
           handlePartyChange={handlePartyChange}
@@ -2566,6 +2627,7 @@ export default function GhausiaCollection() {
           parties={parties}
           businessOwners={businessOwners}
           completionPersistingLotId={completionPersistingLotId}
+          recentlySavedLotId={recentlySavedLotId}
           inlineSummaryBusy={inlineSummaryBusy}
           setLotStatus={setLotStatus}
           handlePartyChange={handlePartyChange}

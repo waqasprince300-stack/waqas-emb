@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Routes, Route, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { AppProvider, useApp, useAppStatus, useBackgroundRefreshing } from './context/AppContext';
+import { AppProvider, useApp, useAppStatus } from './context/AppContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Sidebar from './components/Sidebar';
 import LoaderDashboard from './components/LoaderDashboard';
+import NetworkActivityBar from './components/NetworkActivityBar';
 import NotificationBell, { LotNotificationListener } from './components/NotificationBell';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeProvider } from './context/ThemeContext';
@@ -244,8 +245,8 @@ function Layout({ children, sidebarOpen, setSidebarOpen }) {
       <main className={`app-main${isKhataRoute ? ' app-main--khata' : ''}`}>
         <OfflineBanner onReconnect={() => refreshData?.({ force: true })} />
         <div className="app-main-inner">
-          <PartyPushNotificationBanner />
-          <PartyMotivationBanner />
+          {!isKhataRoute && <PartyPushNotificationBanner />}
+          {!isKhataRoute && <PartyMotivationBanner />}
           <Suspense
             fallback={
               <div
@@ -422,44 +423,6 @@ function BootstrapErrorBanner() {
   );
 }
 
-function BackgroundRefreshIndicator() {
-  const backgroundRefreshing = useBackgroundRefreshing();
-  if (!backgroundRefreshing) return null;
-  return (
-    <div
-      style={{
-        position: 'fixed',
-        bottom: 16,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        zIndex: 400,
-        background: 'var(--text-primary, #1e293b)',
-        color: 'var(--body-bg, #fff)',
-        fontSize: 12,
-        fontWeight: 600,
-        padding: '6px 14px',
-        borderRadius: 999,
-        boxShadow: '0 6px 20px rgba(15,23,42,0.25)',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 8,
-        pointerEvents: 'none',
-      }}
-    >
-      <span
-        style={{
-          width: 8,
-          height: 8,
-          borderRadius: 999,
-          background: 'var(--primary-light, #38bdf8)',
-          display: 'inline-block',
-        }}
-      />
-      Updating…
-    </div>
-  );
-}
-
 function AppRoutes() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const { isAuthenticated, user } = useAuth();
@@ -472,11 +435,11 @@ function AppRoutes() {
 
   return (
     <SuperAdminShell>
+      <NetworkActivityBar />
       <MarqueeBanner />
       <RouteChangeRefresher />
       <RouteChangeNotificationClearer />
       <BootstrapErrorBanner />
-      <BackgroundRefreshIndicator />
       <LotNotificationListener />
       <IosInstallPrompt />
       <Suspense

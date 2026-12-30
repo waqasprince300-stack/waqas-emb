@@ -129,8 +129,12 @@ export default function Signup() {
         </>
       }
     >
-      <form className="auth-form" onSubmit={handleSubmit}>
-        {error && <div className="alert alert-warning">{error}</div>}
+      <form className="auth-form auth-stage-swap" onSubmit={handleSubmit}>
+        {error && (
+          <div key={error} className="alert alert-warning auth-alert-shake">
+            {error}
+          </div>
+        )}
 
         {message && <div className="alert alert-success">{message}</div>}
 
@@ -264,12 +268,19 @@ export default function Signup() {
         )}
 
         <button
-          className="btn btn-primary"
+          className={`btn btn-primary auth-submit-btn${isSubmitting ? ' is-submitting' : ''}`}
           type="submit"
           disabled={isSubmitting}
           style={{ width: '100%', justifyContent: 'center' }}
         >
-          {isSubmitting ? 'Creating account...' : 'Sign Up'}
+          {isSubmitting ? (
+            <span className="auth-submit-busy">
+              <span className="auth-btn-spinner" aria-hidden="true" />
+              <span>Creating account…</span>
+            </span>
+          ) : (
+            'Sign Up'
+          )}
         </button>
       </form>
     </AuthCard>

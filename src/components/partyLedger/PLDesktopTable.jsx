@@ -26,6 +26,7 @@ function PLDesktopTable({
   showPartyNameCol,
   showWorkspaceCol,
   highlightLotId,
+  recentlySavedLotId = null,
   billPicSavingLotId,
   // Helper callbacks from parent
   getDisplayStatus,
@@ -120,7 +121,7 @@ function PLDesktopTable({
                     key={l.id}
                     id={`pl-lot-row-${l.id}`}
                     data-pl-lot-id={l.id}
-                    className={`stagger-item lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
+                    className={`stagger-item lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : ''}${pairedChild ? ' lot-row-pair-child' : ''}${recentlySavedLotId && String(recentlySavedLotId) === String(l.id) ? ' lot-just-saved' : ''}`}
                     style={
                       String(highlightLotId) === String(l.id)
                         ? { background: 'var(--warning-bg, #fef3c7)', boxShadow: 'inset 0 0 0 2px var(--warning, #f59e0b)' }

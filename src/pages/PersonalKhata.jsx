@@ -1601,7 +1601,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
       <div className={`pk-app${khataEmbedded ? ' pk-app-embedded' : ''}`}>
         <header className="pk-header">
           <div className="pk-header-row">
-            <div>
+            <div className="pk-header-brand">
               <h1 className="pk-header-title">Personal Khata</h1>
               {!khataStorageScope && (
                 <p className="pk-header-sub">

@@ -205,61 +205,71 @@ export default function PersonalKhataAccount() {
       }
     >
       {otpStage ? (
-        <OtpVerify
-          title="Enter your sign-in code"
-          destinationMasked={otp?.destinationMasked}
-          channel={otp?.channel}
-          channels={otp?.channels}
-          devCode={otp?.devCode}
-          deliveryNote={otp?.deliveryNote}
-          error={otpError}
-          submitting={otpSubmitting}
-          submitLabel="Verify & continue"
-          onSubmit={handleVerifyOtp}
-          onResend={handleResendOtp}
-          onBack={() => {
-            setOtpStage(false);
-            setOtpError('');
-          }}
-        />
+        <div key="pka-otp" className="auth-stage-swap">
+          <OtpVerify
+            title="Enter your sign-in code"
+            destinationMasked={otp?.destinationMasked}
+            channel={otp?.channel}
+            channels={otp?.channels}
+            devCode={otp?.devCode}
+            deliveryNote={otp?.deliveryNote}
+            error={otpError}
+            submitting={otpSubmitting}
+            submitLabel="Verify & continue"
+            onSubmit={handleVerifyOtp}
+            onResend={handleResendOtp}
+            onBack={() => {
+              setOtpStage(false);
+              setOtpError('');
+            }}
+          />
+        </div>
       ) : (
-        <>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-            <span
-              style={{
-                fontSize: 13,
-                fontWeight: 600,
-                color: 'var(--text-secondary)',
-                alignSelf: 'center',
-              }}
-            >
-              Sign in with
-            </span>
-            <button
-              type="button"
-              className={idMethod === 'email' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
-              onClick={() => {
-                setIdMethod('email');
-                setError('');
-              }}
-            >
-              Email
-            </button>
-            <button
-              type="button"
-              className={idMethod === 'phone' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
-              onClick={() => {
-                setIdMethod('phone');
-                setError('');
-              }}
-            >
-              Phone
-            </button>
+        <div key={`pka-form-${mode}`} className="auth-stage-swap">
+          <div className="auth-method-row" style={{ marginBottom: 14 }}>
+            <span className="auth-method-label">Sign in with</span>
+            <div className="auth-segmented-track" role="tablist" aria-label="Sign in method">
+              <span
+                className="auth-segmented-thumb"
+                aria-hidden="true"
+                style={{
+                  transform: idMethod === 'phone' ? 'translate3d(100%, 0, 0)' : 'translate3d(0, 0, 0)',
+                }}
+              />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={idMethod === 'email'}
+                className={`auth-segmented-btn${idMethod === 'email' ? ' is-active' : ''}`}
+                onClick={() => {
+                  setIdMethod('email');
+                  setError('');
+                }}
+              >
+                Email
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={idMethod === 'phone'}
+                className={`auth-segmented-btn${idMethod === 'phone' ? ' is-active' : ''}`}
+                onClick={() => {
+                  setIdMethod('phone');
+                  setError('');
+                }}
+              >
+                Phone
+              </button>
+            </div>
           </div>
 
           <form className="auth-form" onSubmit={mode === 'signin' ? runSignIn : runRegister}>
             {message && <div className="alert alert-success">{message}</div>}
-            {error && <div className="alert alert-warning">{error}</div>}
+            {error && (
+              <div key={error} className="alert alert-warning auth-alert-shake">
+                {error}
+              </div>
+            )}
 
             {mode === 'register' && (
               <label className="auth-label">
@@ -275,7 +285,7 @@ export default function PersonalKhataAccount() {
             )}
 
             {idMethod === 'email' ? (
-              <label className="auth-label">
+              <label key="pka-email" className="auth-label auth-field-swap">
                 <span className="auth-label-text">Email</span>
                 <input
                   className="form-input"
@@ -288,7 +298,7 @@ export default function PersonalKhataAccount() {
                 />
               </label>
             ) : (
-              <label className="auth-label">
+              <label key="pka-phone" className="auth-label auth-field-swap">
                 <span className="auth-label-text">Mobile number</span>
                 <input
                   className="form-input"
@@ -338,19 +348,24 @@ export default function PersonalKhataAccount() {
             )}
 
             <button
-              className="btn btn-primary"
+              className={`btn btn-primary auth-submit-btn${isSubmitting ? ' is-submitting' : ''}`}
               type="submit"
               disabled={isSubmitting}
               style={{ width: '100%', justifyContent: 'center' }}
             >
-              {isSubmitting
-                ? 'Please wait…'
-                : mode === 'signin'
-                  ? 'Sign in to Personal Khata'
-                  : 'Create Personal Khata account'}
+              {isSubmitting ? (
+                <span className="auth-submit-busy">
+                  <span className="auth-btn-spinner" aria-hidden="true" />
+                  <span>Please wait…</span>
+                </span>
+              ) : mode === 'signin' ? (
+                'Sign in to Personal Khata'
+              ) : (
+                'Create Personal Khata account'
+              )}
             </button>
           </form>
-        </>
+        </div>
       )}
     </AuthCard>
   );

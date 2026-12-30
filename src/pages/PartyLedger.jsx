@@ -127,6 +127,24 @@ export default function PartyLedger() {
   const [receiptPreview, setReceiptPreview] = useState(null);
   /** Party quick-upload bill snapshot to API row */
   const [billPicSavingLotId, setBillPicSavingLotId] = useState(null);
+  const [recentlySavedLotId, setRecentlySavedLotId] = useState(null);
+  const justSavedTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
+    };
+  }, []);
+
+  const flashSavedLot = useCallback((id) => {
+    if (!id) return;
+    if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
+    setRecentlySavedLotId(String(id));
+    justSavedTimerRef.current = setTimeout(() => {
+      setRecentlySavedLotId(null);
+      justSavedTimerRef.current = null;
+    }, 1400);
+  }, []);
   /** Lot pictures modal (both admin & party): { lot } while open */
   const [picsLot, setPicsLot] = useState(null);
   const [picsImages, setPicsImages] = useState([]);
@@ -521,6 +539,7 @@ export default function PartyLedger() {
     try {
       const receipt = await fileToFinalizedImage(file);
       await updatePartyEdit(lot.id, { receipt }, lotWorkspaceOpts(lot));
+      flashSavedLot(lot.id);
     } catch (e) {
       const msg =
         e?.message || (typeof e === 'string' ? e : 'Could not save bill photo. Try a smaller JPG.');
@@ -602,7 +621,9 @@ export default function PartyLedger() {
     }
     setPicsSaving(true);
     try {
-      await updatePartyEdit(picsLot.id, { lotImages: trimmed }, lotWorkspaceOpts(picsLot));
+      const savedLotId = picsLot.id;
+      await updatePartyEdit(savedLotId, { lotImages: trimmed }, lotWorkspaceOpts(picsLot));
+      flashSavedLot(savedLotId);
       picsReqSeqRef.current += 1;
       setPicsLot(null);
       setPicsImages([]);
@@ -1628,10 +1649,12 @@ export default function PartyLedger() {
         }
       }
 
+      const savedId = editingId;
       editOpenSeqRef.current += 1;
       activeEditLotIdRef.current = null;
       setEditingId(null);
       setLedgerEditKind(null);
+      flashSavedLot(savedId);
     } catch (e) {
       const msg = e?.message || (typeof e === 'string' ? e : 'Save failed. Please try again.');
       await Swal.fire({
@@ -1969,6 +1992,7 @@ export default function PartyLedger() {
           { overrideStatus: 'Pending', completeDate: '' },
           lotWorkspaceOpts(lot)
         );
+        flashSavedLot(lot.id);
         return;
       }
       const lowerStatus = (lot.status || '').toLowerCase();
@@ -1983,6 +2007,7 @@ export default function PartyLedger() {
         );
       }
       await updatePartyEdit(lot.id, { overrideStatus: 'In Progress' }, lotWorkspaceOpts(lot));
+      flashSavedLot(lot.id);
     } catch (err) {
       await Swal.fire({
         icon: 'error',
@@ -1998,6 +2023,7 @@ export default function PartyLedger() {
       const cropped = await fileToFinalizedImage(file);
       await updatePartyEdit(lot.id, { receipt: cropped }, lotWorkspaceOpts(lot));
       patchLotReceipt?.(lot.id, cropped);
+      flashSavedLot(lot.id);
     } catch (err) {
       await Swal.fire({
         icon: 'error',
@@ -2251,6 +2277,7 @@ export default function PartyLedger() {
           showPartyNameCol={showPartyNameCol}
           showWorkspaceCol={showWorkspaceCol}
           highlightLotId={highlightLotId}
+          recentlySavedLotId={recentlySavedLotId}
           billPicSavingLotId={billPicSavingLotId}
           getDisplayStatus={getDisplayStatus}
           getPartyNameLocal={getPartyNameLocal}
@@ -2284,6 +2311,7 @@ export default function PartyLedger() {
           showWorkspaceColForLot={showWorkspaceColForLot}
           workspaceNameForLot={workspaceNameForLot}
           highlightLotId={highlightLotId}
+          recentlySavedLotId={recentlySavedLotId}
           openEdit={openEdit}
           handleRowStatusChange={handleRowStatusChange}
           handleDirectBillUpload={handleDirectBillUpload}
@@ -2308,6 +2336,7 @@ export default function PartyLedger() {
           showWorkspaceColForLot={showWorkspaceColForLot}
           workspaceNameForLot={workspaceNameForLot}
           highlightLotId={highlightLotId}
+          recentlySavedLotId={recentlySavedLotId}
           openEdit={openEdit}
           handleRowStatusChange={handleRowStatusChange}
           handleDirectBillUpload={handleDirectBillUpload}

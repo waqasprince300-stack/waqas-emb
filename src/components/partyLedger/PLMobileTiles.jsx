@@ -29,6 +29,7 @@ function PLMobileTiles({
   showWorkspaceColForLot,
   workspaceNameForLot,
   highlightLotId,
+  recentlySavedLotId = null,
   // Action callbacks from parent
   openEdit,
   handleRowStatusChange,
@@ -57,7 +58,7 @@ function PLMobileTiles({
             <div
               key={`pl-tile-${l.id}`}
               data-pl-lot-id={l.id}
-              className={`lot-tile-card modern-lot-card stagger-item lot-tone-card lot-tone--${tone}${lotKind(l) === 'dupatta' ? ' lot-card--dupatta' : ''}`}
+              className={`lot-tile-card modern-lot-card stagger-item lot-tone-card lot-tone--${tone}${lotKind(l) === 'dupatta' ? ' lot-card--dupatta' : ''}${recentlySavedLotId && String(recentlySavedLotId) === String(l.id) ? ' lot-just-saved' : ''}`}
               style={
                 String(highlightLotId) === String(l.id)
                   ? { background: 'var(--warning-bg, #fef3c7)', outline: '2px solid var(--warning, #f59e0b)' }

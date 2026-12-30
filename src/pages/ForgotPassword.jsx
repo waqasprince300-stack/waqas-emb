@@ -125,89 +125,99 @@ export default function ForgotPassword() {
       }
     >
       {stage === 'verify' ? (
-        <OtpVerify
-          title="Enter your reset code"
-          destinationMasked={otp?.destinationMasked}
-          channel={otp?.channel}
-          channels={otp?.channels}
-          devCode={otp?.devCode}
-          deliveryNote={otp?.deliveryNote}
-          error={otpError}
-          submitting={otpSubmitting}
-          submitLabel="Reset password"
-          onSubmit={handleVerify}
-          onResend={handleResend}
-          onBack={() => {
-            setStage('request');
-            setOtpError('');
-          }}
-          extraFields={
-            <>
-              <label className="auth-label">
-                <span className="auth-label-text">New password</span>
-                <PasswordField
-                  name="password"
-                  placeholder="Minimum 8 characters"
-                  value={pw.password}
-                  onChange={(e) => setPw((p) => ({ ...p, password: e.target.value }))}
-                  required
-                  autoComplete="new-password"
-                />
-              </label>
-              <label className="auth-label">
-                <span className="auth-label-text">Confirm password</span>
-                <PasswordField
-                  name="confirmPassword"
-                  placeholder="Repeat password"
-                  value={pw.confirmPassword}
-                  onChange={(e) => setPw((p) => ({ ...p, confirmPassword: e.target.value }))}
-                  required
-                  autoComplete="new-password"
-                />
-              </label>
-            </>
-          }
-        />
+        <div key="fp-verify" className="auth-stage-swap">
+          <OtpVerify
+            title="Enter your reset code"
+            destinationMasked={otp?.destinationMasked}
+            channel={otp?.channel}
+            channels={otp?.channels}
+            devCode={otp?.devCode}
+            deliveryNote={otp?.deliveryNote}
+            error={otpError}
+            submitting={otpSubmitting}
+            submitLabel="Reset password"
+            onSubmit={handleVerify}
+            onResend={handleResend}
+            onBack={() => {
+              setStage('request');
+              setOtpError('');
+            }}
+            extraFields={
+              <>
+                <label className="auth-label">
+                  <span className="auth-label-text">New password</span>
+                  <PasswordField
+                    name="password"
+                    placeholder="Minimum 8 characters"
+                    value={pw.password}
+                    onChange={(e) => setPw((p) => ({ ...p, password: e.target.value }))}
+                    required
+                    autoComplete="new-password"
+                  />
+                </label>
+                <label className="auth-label">
+                  <span className="auth-label-text">Confirm password</span>
+                  <PasswordField
+                    name="confirmPassword"
+                    placeholder="Repeat password"
+                    value={pw.confirmPassword}
+                    onChange={(e) => setPw((p) => ({ ...p, confirmPassword: e.target.value }))}
+                    required
+                    autoComplete="new-password"
+                  />
+                </label>
+              </>
+            }
+          />
+        </div>
       ) : (
-        <form className="auth-form" onSubmit={handleRequest}>
-          {error && <div className="alert alert-warning">{error}</div>}
+        <form key="fp-request" className="auth-form auth-stage-swap" onSubmit={handleRequest}>
+          {error && (
+            <div key={error} className="alert alert-warning auth-alert-shake">
+              {error}
+            </div>
+          )}
           {message && <div className="alert alert-success">{message}</div>}
 
-          <div style={{ display: 'flex', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
-            <span
-              style={{
-                fontSize: 13,
-                fontWeight: 600,
-                color: 'var(--text-secondary)',
-                alignSelf: 'center',
-              }}
-            >
-              Send code to
-            </span>
-            <button
-              type="button"
-              className={idMethod === 'email' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
-              onClick={() => {
-                setIdMethod('email');
-                setError('');
-              }}
-            >
-              Email
-            </button>
-            <button
-              type="button"
-              className={idMethod === 'phone' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
-              onClick={() => {
-                setIdMethod('phone');
-                setError('');
-              }}
-            >
-              Phone
-            </button>
+          <div className="auth-method-row">
+            <span className="auth-method-label">Send code to</span>
+            <div className="auth-segmented-track" role="tablist" aria-label="Recovery channel">
+              <span
+                className="auth-segmented-thumb"
+                aria-hidden="true"
+                style={{
+                  transform: idMethod === 'phone' ? 'translate3d(100%, 0, 0)' : 'translate3d(0, 0, 0)',
+                }}
+              />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={idMethod === 'email'}
+                className={`auth-segmented-btn${idMethod === 'email' ? ' is-active' : ''}`}
+                onClick={() => {
+                  setIdMethod('email');
+                  setError('');
+                }}
+              >
+                Email
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={idMethod === 'phone'}
+                className={`auth-segmented-btn${idMethod === 'phone' ? ' is-active' : ''}`}
+                onClick={() => {
+                  setIdMethod('phone');
+                  setError('');
+                }}
+              >
+                Phone
+              </button>
+            </div>
           </div>
 
           {idMethod === 'email' ? (
-            <label className="auth-label">
+            <label key="fp-email" className="auth-label auth-field-swap">
               <span className="auth-label-text">Email</span>
               <input
                 className="form-input"
@@ -220,7 +230,7 @@ export default function ForgotPassword() {
               />
             </label>
           ) : (
-            <label className="auth-label">
+            <label key="fp-phone" className="auth-label auth-field-swap">
               <span className="auth-label-text">Mobile number</span>
               <input
                 className="form-input"
@@ -237,12 +247,19 @@ export default function ForgotPassword() {
           )}
 
           <button
-            className="btn btn-primary"
+            className={`btn btn-primary auth-submit-btn${isSubmitting ? ' is-submitting' : ''}`}
             type="submit"
             disabled={isSubmitting}
             style={{ width: '100%', justifyContent: 'center' }}
           >
-            {isSubmitting ? 'Sending...' : 'Send verification code'}
+            {isSubmitting ? (
+              <span className="auth-submit-busy">
+                <span className="auth-btn-spinner" aria-hidden="true" />
+                <span>Sending code…</span>
+              </span>
+            ) : (
+              'Send verification code'
+            )}
           </button>
         </form>
       )}

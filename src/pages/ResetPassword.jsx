@@ -73,8 +73,12 @@ export default function ResetPassword() {
         </>
       }
     >
-      <form className="auth-form" onSubmit={handleSubmit}>
-        {error && <div className="alert alert-warning">{error}</div>}
+      <form className="auth-form auth-stage-swap" onSubmit={handleSubmit}>
+        {error && (
+          <div key={error} className="alert alert-warning auth-alert-shake">
+            {error}
+          </div>
+        )}
 
         <label className="auth-label">
           <span className="auth-label-text">New Password</span>
@@ -104,12 +108,19 @@ export default function ResetPassword() {
         </label>
 
         <button
-          className="btn btn-primary"
+          className={`btn btn-primary auth-submit-btn${isSubmitting ? ' is-submitting' : ''}`}
           type="submit"
           disabled={isSubmitting}
           style={{ width: '100%', justifyContent: 'center' }}
         >
-          {isSubmitting ? 'Resetting...' : 'Reset Password'}
+          {isSubmitting ? (
+            <span className="auth-submit-busy">
+              <span className="auth-btn-spinner" aria-hidden="true" />
+              <span>Resetting…</span>
+            </span>
+          ) : (
+            'Reset Password'
+          )}
         </button>
       </form>
     </AuthCard>

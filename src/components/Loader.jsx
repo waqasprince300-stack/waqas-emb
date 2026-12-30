@@ -1,17 +1,16 @@
 import React from 'react';
 
-function Loader() {
+export default function Loader({ size = 18 }) {
+  const px = Number(size) || 18;
   return (
-    <div
+    <span
+      className="sg-mini-spinner"
+      role="status"
+      aria-label="Loading"
       style={{
-        width: 24,
-        height: 24,
-        border: '2.5px solid #eee',
-        borderTopColor: 'var(--purple, #7f77dd)',
-        borderRadius: '50%',
-        animation: 'spin 0.85s linear infinite',
+        width: px,
+        height: px,
       }}
     />
   );
 }
-export default Loader;

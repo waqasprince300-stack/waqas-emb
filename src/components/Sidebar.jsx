@@ -339,9 +339,11 @@ export default function Sidebar({ sidebarOpen: _sidebarOpen, setSidebarOpen }) {
               key={item.to}
               to={item.to}
               end={item.exact}
+              className="sidebar-nav-link"
               onClick={handleNavClick}
               onMouseEnter={() => preloadRoute(item.to)}
               onTouchStart={() => preloadRoute(item.to)}
+              onFocus={() => preloadRoute(item.to)}
               style={({ isActive }) => ({
                 display: 'flex',
                 alignItems: 'center',

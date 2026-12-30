@@ -47,8 +47,83 @@ function isPublicAuthEndpoint(endpoint) {
   );
 }
 
+/** Auth, push-subscription & notification mark-read calls should not display "Saving…" pill. */
+function isSilentBackgroundWriteEndpoint(endpoint) {
+  if (isPublicAuthEndpoint(endpoint)) return true;
+  const path = String(endpoint || '').split('?')[0];
+  return (
+    /^\/auth(\/|$)/i.test(path) ||
+    /^\/push(\/|$)/i.test(path) ||
+    /^\/notifications\/(read|mark)/i.test(path) ||
+    /^\/notifications\/[^/]+\/read$/i.test(path)
+  );
+}
+
 let sessionExpiredHandler = null;
 let sessionExpiryNotified = false;
+
+/** Lightweight pub/sub for global network progress ribbon & slow-net sync pill (zero AppContext re-renders). */
+const SLOW_NET_THRESHOLD_MS = 2200;
+const networkListeners = new Set();
+let activeNetworkRequests = 0;
+let activeWriteRequests = 0;
+let activeSlowRequests = 0;
+
+export function getNetworkActivitySnapshot() {
+  return {
+    activeRequests: activeNetworkRequests,
+    activeWriteRequests,
+    isSlowNetwork: activeSlowRequests > 0,
+  };
+}
+
+function emitNetworkActivity() {
+  if (!networkListeners.size) return;
+  const snap = getNetworkActivitySnapshot();
+  for (const fn of networkListeners) {
+    try {
+      fn(snap);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeNetworkActivity(listener) {
+  if (typeof listener !== 'function') return () => {};
+  networkListeners.add(listener);
+  return () => {
+    networkListeners.delete(listener);
+  };
+}
+
+function trackNetworkFlight(isWrite) {
+  activeNetworkRequests += 1;
+  if (isWrite) activeWriteRequests += 1;
+  emitNetworkActivity();
+
+  let finished = false;
+  let markedSlow = false;
+  const slowTimer = setTimeout(() => {
+    if (finished) return;
+    markedSlow = true;
+    activeSlowRequests += 1;
+    emitNetworkActivity();
+  }, SLOW_NET_THRESHOLD_MS);
+  if (typeof slowTimer?.unref === 'function') {
+    slowTimer.unref();
+  }
+
+  return () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(slowTimer);
+    activeNetworkRequests = Math.max(0, activeNetworkRequests - 1);
+    if (isWrite) activeWriteRequests = Math.max(0, activeWriteRequests - 1);
+    if (markedSlow) activeSlowRequests = Math.max(0, activeSlowRequests - 1);
+    emitNetworkActivity();
+  };
+}
 
 /** Register `fn` to run when an authenticated API call gets 401 (e.g. expired JWT). */
 export function registerSessionExpiredHandler(fn) {
@@ -165,7 +240,10 @@ class ApiService {
       ? String(meta.idempotencyKey || this._makeIdempotencyKey())
       : '';
 
+    const isUserWrite = !isGet && !isSilentBackgroundWriteEndpoint(endpoint);
+    const finishFlight = trackNetworkFlight(isUserWrite);
     const execPromise = this._executeRequest(endpoint, options, meta, method, idempotencyKey);
+    execPromise.finally(finishFlight).catch(() => {});
 
     if (isGet && dedupeKey && !options.signal && !meta.noDedupe) {
       this.inFlightGets.set(dedupeKey, execPromise);

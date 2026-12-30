@@ -64,6 +64,7 @@ function LotMobileViews({
   parties,
   businessOwners,
   completionPersistingLotId,
+  recentlySavedLotId = null,
   inlineSummaryBusy,
   setLotStatus,
   handlePartyChange,
@@ -104,7 +105,7 @@ function LotMobileViews({
           <LotEmptyState {...emptyStateProps} />
         ) : (
           paginatedLots.map((l, idx) => (
-            <div key={`gh-tile-${l.id}`} className={`lot-tile-card modern-lot-card stagger-item ${lotCardToneClasses(l, lotTableTab)}`}>
+            <div key={`gh-tile-${l.id}`} className={`lot-tile-card modern-lot-card stagger-item ${lotCardToneClasses(l, lotTableTab)}${recentlySavedLotId && String(recentlySavedLotId) === String(l.id) ? ' lot-just-saved' : ''}`}>
               <div className="lot-tile-header">
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
@@ -261,7 +262,7 @@ function LotMobileViews({
         <LotEmptyState {...emptyStateProps} />
       ) : (
         paginatedLots.map((l, idx) => (
-          <div key={`gh-mob-${l.id}`} className={`ghausia-mobile-card modern-lot-card animate-fade-in ${lotCardToneClasses(l, lotTableTab)}`}>
+          <div key={`gh-mob-${l.id}`} className={`ghausia-mobile-card modern-lot-card animate-fade-in ${lotCardToneClasses(l, lotTableTab)}${recentlySavedLotId && String(recentlySavedLotId) === String(l.id) ? ' lot-just-saved' : ''}`}>
             <div className="gh-mob-header">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>

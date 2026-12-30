@@ -35,6 +35,7 @@ function LotTableDesktop({
   parties,
   businessOwners,
   completionPersistingLotId,
+  recentlySavedLotId = null,
   inlineSummaryBusy,
   setLotStatus,
   handlePartyChange,
@@ -114,7 +115,7 @@ function LotTableDesktop({
                 return (
                 <tr
                   key={l.id}
-                  className={`stagger-item lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : l.suitComponent === 'main' && l.suitType === '3-piece' ? ' lot-row-main' : ''}${pairedChild ? ' lot-row-pair-child' : ''}`}
+                  className={`stagger-item lot-tone-row lot-tone--${tone}${l.suitComponent === 'dupatta' ? ' lot-row-dupatta' : l.suitComponent === 'main' && l.suitType === '3-piece' ? ' lot-row-main' : ''}${pairedChild ? ' lot-row-pair-child' : ''}${recentlySavedLotId && String(recentlySavedLotId) === String(l.id) ? ' lot-just-saved' : ''}`}
                 >
                   <td style={{ fontWeight: 700, color: 'var(--primary, #1e40af)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
