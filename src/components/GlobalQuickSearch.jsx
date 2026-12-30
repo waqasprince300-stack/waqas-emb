@@ -93,13 +93,16 @@ export default function GlobalQuickSearch({ isOpen, onClose }) {
               String(l.status || '').trim().toLowerCase() === 'completed' ||
               Boolean(l.ownerBillId || l.billedInBillNo);
             const compTag = l.suitComponent === 'dupatta' ? ' • Dupatta' : l.isRework ? ' • Rework' : '';
+            const searchToken = lotNo || designNo;
             items.push({
               key: `lot-${l.id || l._id}`,
               group: 'Lots',
               icon: l.suitComponent === 'dupatta' ? '🧣' : '📦',
-              title: `Lot #${displayLotNo}${designNo ? ` — ${designNo}` : ''}`,
+              title: displayLotNo
+                ? `Lot #${displayLotNo}${designNo ? ` — ${designNo}` : ''}`
+                : `Design #${designNo || '—'} (No Lot #)`,
               subtitle: `${pName || 'Unassigned'}${compTag} • ${l.status || 'pending'}`,
-              to: `/ghausia?search=${encodeURIComponent(lotNo)}&viewAll=1&tab=${isComp ? 'completed' : 'others'}&resetFilters=1`,
+              to: `/ghausia?search=${encodeURIComponent(searchToken)}&viewAll=1&tab=${isComp ? 'completed' : 'others'}&resetFilters=1`,
             });
             lotHits += 1;
           }
@@ -189,13 +192,16 @@ export default function GlobalQuickSearch({ isOpen, onClose }) {
                 : st === 'rejected' || ov === 'rejected'
                   ? 'Needs rework'
                   : partyFacingLotStatusLabel(isComp ? 'completed' : l.status || 'in progress');
+            const searchToken = lotNo || designNo;
             items.push({
               key: `p-lot-${l.id || l._id}`,
               group: 'My Lots',
               icon: l.suitComponent === 'dupatta' ? '🧣' : '📦',
-              title: `Lot #${displayLotNo}${designNo ? ` — ${designNo}` : ''}`,
+              title: displayLotNo
+                ? `Lot #${displayLotNo}${designNo ? ` — ${designNo}` : ''}`
+                : `Design #${designNo || '—'} (No Lot #)`,
               subtitle: `${fabric || 'Lot'} • ${partyStatus}`,
-              to: `/party-ledger?search=${encodeURIComponent(lotNo)}&tab=${isComp ? 'completed' : 'other'}&resetFilters=1`,
+              to: `/party-ledger?search=${encodeURIComponent(searchToken)}&tab=${isComp ? 'completed' : 'other'}&resetFilters=1`,
             });
             lotHits += 1;
           }

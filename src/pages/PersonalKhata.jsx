@@ -149,6 +149,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
   const [activeBusinessId, setActiveBusinessId] = useState('');
   const [syncStatus, setSyncStatus] = useState('saved'); // 'saved' | 'saving' | 'error'
   const isSavingRef = useRef(false);
+  const khataWriteBusyRef = useRef(false);
   const lastLocalEditAtRef = useRef(0);
   const lastServerUpdatedAtRef = useRef('');
   const lastSyncedStateRef = useRef(null);
@@ -876,6 +877,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
   };
 
   const saveContact = async () => {
+    if (khataWriteBusyRef.current) return;
     const name = formName.trim();
     if (!name) {
       Swal.fire({ icon: 'warning', title: 'Name required', text: 'Enter contact name.' });
@@ -890,16 +892,21 @@ export default function PersonalKhata({ standalone = false } = {}) {
       });
       return;
     }
-    const row = {
-      id: newId(),
-      name,
-      phone: formPhone.trim() || '',
-      businessId,
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    };
-    setContactModal(false);
-    await commitState({ contacts: [row, ...contacts] });
+    khataWriteBusyRef.current = true;
+    try {
+      const row = {
+        id: newId(),
+        name,
+        phone: formPhone.trim() || '',
+        businessId,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      setContactModal(false);
+      await commitState({ contacts: [row, ...contacts] });
+    } finally {
+      khataWriteBusyRef.current = false;
+    }
   };
 
   const openEntry = (type, preselectContactId = '') => {
@@ -912,6 +919,7 @@ export default function PersonalKhata({ standalone = false } = {}) {
   };
 
   const saveEntry = async () => {
+    if (khataWriteBusyRef.current) return;
     const type = entryModal;
     if (!type) return;
     const cid = formContactId;
@@ -924,32 +932,38 @@ export default function PersonalKhata({ standalone = false } = {}) {
       Swal.fire({ icon: 'warning', title: 'Amount', text: 'Enter a valid amount.' });
       return;
     }
-        const noteText = formDesc.trim();
-    const description =
-      [formCategory ? `[${formCategory}]` : '', noteText].filter(Boolean).join(' ').trim() ||
-      (type === 'received' ? 'Cash In / Received' : 'Cash Out / Given');
-    const ts = nowIso();
-    const row = {
-      id: newId(),
-      contactId: cid,
-      type,
-      amount,
-      description,
-      ...(formBillImage && String(formBillImage).startsWith('data:image/')
-        ? { billImage: formBillImage }
-        : {}),
-      createdAt: ts,
-      updatedAt: ts,
-    };
-    setEntryModal(null);
-    const nextContacts = contacts.map((c) => (c.id === cid ? { ...c, updatedAt: ts } : c));
-    await commitState({
-      contacts: nextContacts,
-      entries: [row, ...entries],
-    });
+    khataWriteBusyRef.current = true;
+    try {
+      const noteText = formDesc.trim();
+      const description =
+        [formCategory ? `[${formCategory}]` : '', noteText].filter(Boolean).join(' ').trim() ||
+        (type === 'received' ? 'Cash In / Received' : 'Cash Out / Given');
+      const ts = nowIso();
+      const row = {
+        id: newId(),
+        contactId: cid,
+        type,
+        amount,
+        description,
+        ...(formBillImage && String(formBillImage).startsWith('data:image/')
+          ? { billImage: formBillImage }
+          : {}),
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      setEntryModal(null);
+      const nextContacts = contacts.map((c) => (c.id === cid ? { ...c, updatedAt: ts } : c));
+      await commitState({
+        contacts: nextContacts,
+        entries: [row, ...entries],
+      });
+    } finally {
+      khataWriteBusyRef.current = false;
+    }
   };
 
   const deleteEntry = async (eid) => {
+    if (khataWriteBusyRef.current) return;
     const ok = await Swal.fire({
       icon: 'question',
       title: 'Delete entry?',
@@ -957,13 +971,19 @@ export default function PersonalKhata({ standalone = false } = {}) {
       confirmButtonText: 'Haan',
       cancelButtonText: 'No',
     });
-    if (!ok.isConfirmed) return;
-    await commitState({
-      entries: entries.filter((e) => e.id !== eid),
-    });
+    if (!ok.isConfirmed || khataWriteBusyRef.current) return;
+    khataWriteBusyRef.current = true;
+    try {
+      await commitState({
+        entries: entries.filter((e) => e.id !== eid),
+      });
+    } finally {
+      khataWriteBusyRef.current = false;
+    }
   };
 
   const deleteContact = async (cid) => {
+    if (khataWriteBusyRef.current) return;
     const ok = await Swal.fire({
       icon: 'warning',
       title: 'Delete contact?',
@@ -972,15 +992,21 @@ export default function PersonalKhata({ standalone = false } = {}) {
       confirmButtonText: 'Delete',
       cancelButtonText: 'Cancel',
     });
-    if (!ok.isConfirmed) return;
-    await commitState({
-      contacts: contacts.filter((c) => c.id !== cid),
-      entries: entries.filter((e) => e.contactId !== cid),
-    });
-    navigate('/personal-khata');
+    if (!ok.isConfirmed || khataWriteBusyRef.current) return;
+    khataWriteBusyRef.current = true;
+    try {
+      await commitState({
+        contacts: contacts.filter((c) => c.id !== cid),
+        entries: entries.filter((e) => e.contactId !== cid),
+      });
+      navigate('/personal-khata');
+    } finally {
+      khataWriteBusyRef.current = false;
+    }
   };
 
   const deleteActiveBusiness = async () => {
+    if (khataWriteBusyRef.current) return;
     if (businesses.length <= 1) {
       await Swal.fire({
         icon: 'info',
@@ -1005,20 +1031,26 @@ export default function PersonalKhata({ standalone = false } = {}) {
       confirmButtonColor: 'var(--danger, #dc2626)',
       cancelButtonText: 'Cancel',
     });
-    if (!ok.isConfirmed) return;
+    if (!ok.isConfirmed || khataWriteBusyRef.current) return;
 
-    const nextBiz = businesses.filter((b) => b.id !== activeBusinessId);
-    const nextBizId = nextBiz[0]?.id || '';
-    await commitState({
-      businesses: nextBiz,
-      activeBusinessId: nextBizId,
-      contacts: contacts.filter((c) => String(c.businessId || bid) !== bid),
-      entries: entries.filter((e) => !contactIds.has(e.contactId)),
-    });
-    navigate('/personal-khata');
+    khataWriteBusyRef.current = true;
+    try {
+      const nextBiz = businesses.filter((b) => b.id !== activeBusinessId);
+      const nextBizId = nextBiz[0]?.id || '';
+      await commitState({
+        businesses: nextBiz,
+        activeBusinessId: nextBizId,
+        contacts: contacts.filter((c) => String(c.businessId || bid) !== bid),
+        entries: entries.filter((e) => !contactIds.has(e.contactId)),
+      });
+      navigate('/personal-khata');
+    } finally {
+      khataWriteBusyRef.current = false;
+    }
   };
 
   const saveNewBusiness = async () => {
+    if (khataWriteBusyRef.current) return;
     const name = formBizName.trim();
     if (!name) {
       Swal.fire({
@@ -1028,15 +1060,20 @@ export default function PersonalKhata({ standalone = false } = {}) {
       });
       return;
     }
-    const id = newId();
-    const row = { id, name, createdAt: nowIso() };
-    const nextBiz = [...businesses, row];
-    setFormBizName('');
-    setBizModalOpen(false);
-    await commitState({
-      businesses: nextBiz,
-      activeBusinessId: id,
-    });
+    khataWriteBusyRef.current = true;
+    try {
+      const id = newId();
+      const row = { id, name, createdAt: nowIso() };
+      const nextBiz = [...businesses, row];
+      setFormBizName('');
+      setBizModalOpen(false);
+      await commitState({
+        businesses: nextBiz,
+        activeBusinessId: id,
+      });
+    } finally {
+      khataWriteBusyRef.current = false;
+    }
   };
 
   const copyContactShareLink = useCallback(
@@ -2013,18 +2050,20 @@ function EntryOverlay({
   onSave,
 }) {
   const [imageProcessing, setImageProcessing] = useState(false);
+  const imageProcessingRef = useRef(false);
   const title = type === 'given' ? 'Paid out — amount & note' : 'Received in — amount & note';
   const accent = type === 'given' ? 'var(--danger, #e11d48)' : 'var(--success, #059669)';
 
   const handleImagePick = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !file.type.startsWith('image/') || imageProcessing) return;
+    if (!file || !file.type.startsWith('image/') || imageProcessing || imageProcessingRef.current) return;
+    imageProcessingRef.current = true;
     setImageProcessing(true);
     try {
       const processed = await fileToFinalizedImage(file, {
         maxBytes: PK_IMAGE_TARGET_BYTES,
-        maxEdge: 2048,
+        maxEdge: 1280,
       });
       setFormBillImage(processed);
     } catch (err) {
@@ -2034,6 +2073,7 @@ function EntryOverlay({
         text: err?.message || 'Please try again.',
       });
     } finally {
+      imageProcessingRef.current = false;
       setImageProcessing(false);
     }
   };

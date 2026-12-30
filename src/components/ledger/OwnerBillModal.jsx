@@ -4382,6 +4382,7 @@ function PaymentPickerModal({
   const [search, setSearch] = useState('');
   const [showPreBillHistory, setShowPreBillHistory] = useState(false);
   const [markingLegacy, setMarkingLegacy] = useState(false);
+  const markingLegacyRef = useRef(false);
 
   const preBillHistoricalPayments = useMemo(() => {
     const selectedSet = new Set(currentlySelectedPaymentIds || []);
@@ -4411,7 +4412,8 @@ function PaymentPickerModal({
 
   const handleMarkPreBillSettled = async () => {
     const ids = preBillHistoricalPayments.map((p) => String(p.id || p._id)).filter(Boolean);
-    if (!ids.length) return;
+    if (!ids.length || markingLegacyRef.current) return;
+    markingLegacyRef.current = true;
     setMarkingLegacy(true);
     try {
       await apiService.markLegacyOwnerPaymentsSettled(ids, ownerId);
@@ -4432,6 +4434,7 @@ function PaymentPickerModal({
         text: err?.message || 'Could not update historical payments',
       });
     } finally {
+      markingLegacyRef.current = false;
       setMarkingLegacy(false);
     }
   };

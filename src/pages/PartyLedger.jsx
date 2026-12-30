@@ -998,8 +998,10 @@ export default function PartyLedger() {
     setDateRange('all');
     setCustomStart('');
     setCustomEnd('');
-    setSearch(String(lot.lotNo || lot.lotNumber || '').trim());
-    setSearchField(String(lot.lotNo || lot.lotNumber || '').trim() ? 'lotNo' : 'all');
+    const cleanLotLabel = String(lot.lotNo || lot.lotNumber || '').trim();
+    const cleanDesignLabel = String(lot.designNo || '').trim();
+    setSearch(cleanLotLabel || cleanDesignLabel);
+    setSearchField(cleanLotLabel ? 'lotNo' : cleanDesignLabel ? 'designNo' : 'all');
     setHighlightLotId(lotId);
     setCurrentPage(1);
 

@@ -2260,12 +2260,13 @@ export default function Dashboard() {
                 className="btn btn-primary"
                 onClick={() => {
                   const lotNo = selectedLotDetail.lotNo || selectedLotDetail.lotNumber;
+                  const searchToken = String(lotNo || selectedLotDetail.designNo || '').trim();
                   const adminParams = new URLSearchParams();
                   if ((businessOwners || []).length > 1) adminParams.set('viewAll', '1');
-                  if (lotNo) adminParams.set('search', lotNo);
+                  if (searchToken) adminParams.set('search', searchToken);
                   const adminQuery = adminParams.toString();
                   const targetUrl = isParty
-                    ? `/party-ledger?lotId=${selectedLotDetail.id}&search=${encodeURIComponent(lotNo || '')}`
+                    ? `/party-ledger?lotId=${selectedLotDetail.id}&search=${encodeURIComponent(searchToken)}`
                     : adminQuery
                       ? `/ghausia?${adminQuery}`
                       : '/ghausia';
