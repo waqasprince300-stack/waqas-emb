@@ -7640,7 +7640,7 @@ button.lot-kind-badge {
 
 .net-sync-pill {
   position: fixed;
-  bottom: 16px;
+  bottom: 48px;
   left: 50%;
   transform: translate3d(-50%, 0, 0);
   z-index: 450;
@@ -7938,6 +7938,18 @@ tr.lot-just-saved > td {
   .net-sync-pill {
     bottom: calc(74px + env(safe-area-inset-bottom, 0px));
   }
+
+  .sg-pay-celebrate {
+    top: calc(60px + env(safe-area-inset-top, 0px));
+    padding: 8px 15px 8px 10px;
+    max-width: calc(100vw - 24px);
+  }
+
+  .modal-sound-slot {
+    margin-right: 0;
+    width: 100%;
+    justify-content: center;
+  }
 }
 
 /* Clean Printing Safeguard */
@@ -8079,6 +8091,12 @@ tr.lot-just-saved > td {
 
 .sg-sidebar-sound-btn.is-muted {
   opacity: 0.68;
+}
+
+.modal-sound-slot {
+  margin-right: auto;
+  display: flex;
+  align-items: center;
 }
 
 .sg-sound-pill-btn {

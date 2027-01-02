@@ -32,7 +32,7 @@ export default function PaymentModal({
       }}
       footer={
         <>
-          <div style={{ marginRight: 'auto', display: 'flex', alignItems: 'center' }}>
+          <div className="modal-sound-slot">
             <SoundToggle compact />
           </div>
           <button

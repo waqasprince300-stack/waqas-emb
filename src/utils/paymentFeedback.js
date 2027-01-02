@@ -9,6 +9,7 @@ const SOUND_MUTE_STORAGE_KEY = 'sg_payment_sound_muted_v1';
 const muteListeners = new Set();
 const celebrationListeners = new Set();
 let sharedAudioCtx = null;
+let audioGestureUnlocked = false;
 let celebrationSeq = 0;
 
 export function isPaymentSoundMuted() {
@@ -65,6 +66,47 @@ function getAudioContext() {
   }
   return sharedAudioCtx;
 }
+
+/**
+ * Unlocks Web Audio on the user's first tap/click/keypress so incoming real-time Socket.io
+ * `payment_recorded` notifications for Party Users can play the soft chime reliably on mobile/desktop.
+ */
+function ensureAudioUnlockOnFirstGesture() {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  const unlockEvents = ['pointerdown', 'touchstart', 'keydown'];
+  const unlock = () => {
+    if (audioGestureUnlocked) return;
+    try {
+      if (isPaymentSoundMuted()) return;
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      const finalize = () => {
+        audioGestureUnlocked = true;
+        for (const ev of unlockEvents) {
+          window.removeEventListener(ev, unlock, true);
+        }
+      };
+      if (ctx.state === 'suspended') {
+        ctx.resume().then(finalize).catch(() => {});
+      } else {
+        finalize();
+      }
+      // 1-frame silent buffer unlocks iOS WebKit audio hardware with zero audible sound
+      const buf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore if browser blocks before valid gesture
+    }
+  };
+  for (const ev of unlockEvents) {
+    window.addEventListener(ev, unlock, { capture: true, passive: true });
+  }
+}
+
+ensureAudioUnlockOnFirstGesture();
 
 /**
  * Plays a soft, warm two-note major-fifth bell chime (D5 -> A5, ~-21 dB peak).

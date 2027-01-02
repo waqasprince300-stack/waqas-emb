@@ -6,6 +6,7 @@ import { useAppStatus } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { formatDisplayDateTime } from '../utils/dateFilters';
 import usePushNotifications from '../hooks/usePushNotifications';
+import { playPaymentSuccessChime } from '../utils/paymentFeedback';
 
 function formatWhen(iso) {
   return formatDisplayDateTime(iso, '');
@@ -330,6 +331,7 @@ export function LotNotificationListener() {
   const { pendingLotNotice, clearPendingLotNotice, refreshNotifications } = useAppStatus();
   const navigate = useNavigate();
   const shownRef = useRef('');
+  const chimePlayedRef = useRef(new Set());
   const ownToastOpenRef = useRef(false);
 
   useEffect(() => {
@@ -346,7 +348,7 @@ export function LotNotificationListener() {
     const action = String(pendingLotNotice.action || '');
     const noticePartyId = String(pendingLotNotice.partyId || '').trim();
     const userPartyId = String(user?.partyId || '').trim();
-    const partyMatches = !noticePartyId || !userPartyId || noticePartyId === userPartyId;
+    const partyMatches = Boolean(noticePartyId && userPartyId && noticePartyId === userPartyId);
 
     const forParty =
       (action === 'lot_rejected' ||
@@ -369,6 +371,18 @@ export function LotNotificationListener() {
 
     shownRef.current = key;
     void refreshNotifications?.();
+
+    if (isParty && forParty && action === 'payment_recorded') {
+      const paymentChimeKey = String(pendingLotNotice.lotId || key);
+      if (!chimePlayedRef.current.has(paymentChimeKey)) {
+        chimePlayedRef.current.add(paymentChimeKey);
+        if (chimePlayedRef.current.size > 60) {
+          const oldest = chimePlayedRef.current.values().next().value;
+          if (oldest !== undefined) chimePlayedRef.current.delete(oldest);
+        }
+        playPaymentSuccessChime();
+      }
+    }
 
     const title =
       action === 'lot_dispatched'
